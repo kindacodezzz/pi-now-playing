@@ -1,0 +1,14 @@
+[Unit]
+Description=USB CDC-ACM serial gadget for the Pi now-playing display
+After=systemd-modules-load.service
+Before=pi-now-playing.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/pi-now-playing/usb-gadget.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

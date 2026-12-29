@@ -1,0 +1,355 @@
+"""Main loop of the Windows companion: media session -> Pi over USB serial."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import ctypes
+import logging
+import logging.handlers
+import os
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+from . import __version__
+from .artwork import ArtworkTracker, artwork_key, encode_artwork, make_artwork_png
+from .config import load_config
+from .coverlookup import CoverLookupService
+from .media import build_state, choose_session
+from .protocol import SendScheduler, encode_now_playing
+from .serial_link import PiLink, is_bluetooth, is_gadget, list_ports, rank_ports
+from .sources import SourceDetector, is_browser_aumid
+from . import toggle
+
+log = logging.getLogger("pinowplaying")
+
+POLL_SECONDS = 1.0
+ONLINE_LOOKUP_DELAY = 3.0  # seconds after a track change before an online lookup
+APP_DIR_NAME = "PiNowPlaying"
+
+
+def data_dir() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+    return Path(base) / APP_DIR_NAME
+
+
+def setup_logging(verbose: bool = False, console: bool = False) -> Path:
+    log_dir = data_dir() / "logs"
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        log_dir = Path.cwd()
+    log_file = log_dir / "companion.log"
+    root = logging.getLogger()
+    root.setLevel(logging.DEBUG if verbose else logging.INFO)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        fh = logging.handlers.RotatingFileHandler(
+            log_file, maxBytes=512 * 1024, backupCount=2, encoding="utf-8"
+        )
+        fh.setFormatter(fmt)
+        root.addHandler(fh)
+    except OSError:
+        pass
+    if console and sys.stderr is not None:
+        ch = logging.StreamHandler()
+        ch.setFormatter(fmt)
+        root.addHandler(ch)
+    return log_file
+
+
+class SingleInstance:
+    """Named mutex so only one copy runs per user session.
+
+    The mutex is owned by the thread that acquired it, so that thread keeps it
+    until the process exits. A Windows venv starts two processes (the venv
+    launcher and the real interpreter); only the interpreter that runs this
+    code owns the mutex.
+    """
+
+    def __init__(self, name: str = toggle.MUTEX_NAME):
+        self.name = name
+        self.handle = None
+        self._release = None
+        self._thread = None
+
+    def acquire(self) -> bool:
+        if sys.platform != "win32":
+            return True
+        import threading
+
+        result: dict = {}
+        ready = threading.Event()
+        self._release = threading.Event()
+
+        def hold():
+            k = toggle.k32()
+            h = k.CreateMutexW(None, True, self.name)
+            err = ctypes.get_last_error()
+            if h and err == toggle.ERROR_ALREADY_EXISTS:
+                # Someone else owns it, unless it was abandoned by a crashed owner.
+                r = k.WaitForSingleObject(h, 0)
+                if r in (toggle.WAIT_OBJECT_0, toggle.WAIT_ABANDONED):
+                    result["ok"] = True
+                else:
+                    result["ok"] = False
+                    k.CloseHandle(h)
+                    h = None
+            else:
+                result["ok"] = True  # created (owned), or could not create: carry on
+            self.handle = h
+            ready.set()
+            if h and result["ok"]:
+                self._release.wait()
+                k.ReleaseMutex(h)
+                k.CloseHandle(h)
+
+        self._thread = threading.Thread(target=hold, name="single-instance", daemon=True)
+        self._thread.start()
+        ready.wait(10)
+        return result.get("ok", True)
+
+
+class Companion:
+    def __init__(self, reader, window_lister, link: PiLink, poll: float = POLL_SECONDS,
+                 lookup: Optional[CoverLookupService] = None):
+        self.reader = reader
+        self.window_lister = window_lister
+        self.link = link
+        self.poll = poll
+        self.detector = SourceDetector()
+        self.scheduler = SendScheduler()
+        self.state = None
+        self._last_logged = None
+        self.artwork = ArtworkTracker()
+        self.lookup = lookup
+        self._lookup_requested: Optional[str] = None
+
+    async def read_state(self):
+        sessions = await self.reader.read_sessions()
+        windows = []
+        if any(is_browser_aumid(s.app_id) for s in sessions):
+            try:
+                windows = self.window_lister()
+            except Exception as exc:
+                log.debug("window listing failed: %s", exc)
+        state = build_state(
+            sessions,
+            self.detector,
+            windows,
+            now=datetime.now(timezone.utc),
+            mono_now=time.monotonic(),
+        )
+        snap = choose_session(sessions)
+        thumb = snap.thumbnail if snap is not None else None
+        return state, thumb
+
+    def _update_online_cover(self, now: float) -> None:
+        """Ask for / apply an online cover when Windows has none for this track."""
+        if self.lookup is None or not self.lookup.enabled:
+            return
+        art = self.artwork
+        if art.key is None or art.has_windows_cover():
+            return
+        state = self.state
+        if state is None or state.status == "stopped" or not state.title.strip():
+            return
+        done, raw = self.lookup.result(art.key)
+        if done:
+            if raw and art.source != "online":
+                png = make_artwork_png(raw)
+                if png:
+                    art.set_online(art.key, png)
+            return
+        # Give Windows a moment to deliver a late thumbnail before going online.
+        if now - art.key_changed_at >= ONLINE_LOOKUP_DELAY:
+            n = state.normalized()
+            self.lookup.request(art.key, n.title, n.artist, n.album)
+
+    async def step(self) -> None:
+        thumb = None
+        read_ok = True
+        try:
+            self.state, thumb = await self.read_state()
+        except Exception as exc:
+            read_ok = False
+            log.warning("Could not read media state: %s", exc)
+            if self.state is None:
+                from .protocol import STOPPED
+
+                self.state = STOPPED
+
+        now = time.monotonic()
+        if read_ok:
+            self.artwork.observe(artwork_key(self.state), thumb, now)
+        self._update_online_cover(now)
+
+        key = self.state.content_key()
+        if key != self._last_logged:
+            log.info(
+                "Media: %s - %s [%s] %s",
+                self.state.artist, self.state.title, self.state.source, self.state.status,
+            )
+            self._last_logged = key
+
+        if self.link.ensure_connected():
+            self.scheduler.reset()
+            self.artwork.on_connected()
+        self.link.poll()
+
+        if self.link.connected:
+            now = time.monotonic()
+            sent_now_playing = False
+            if self.scheduler.should_send(self.state, now):
+                if self.link.send(encode_now_playing(self.state)):
+                    self.scheduler.mark_sent(self.state, now)
+                    sent_now_playing = True
+                    log.debug("Sent %s", encode_now_playing(self.state).decode("utf-8").strip())
+            # Artwork goes right after the matching now_playing message, and only
+            # when the artwork or track key changed (or after a new handshake).
+            if self.link.connected and self.artwork.needs_send():
+                if not sent_now_playing:
+                    if not self.link.send(encode_now_playing(self.state)):
+                        return
+                    self.scheduler.mark_sent(self.state, now)
+                if self.link.send(self.artwork.message()):
+                    self.artwork.mark_sent()
+                    log.info(
+                        "Sent artwork for %r (%s)",
+                        self.artwork.key,
+                        f"{len(self.artwork.png)} byte PNG" if self.artwork.png else "none",
+                    )
+
+    async def run(self, stop: Optional["threading.Event"] = None) -> None:
+        log.info("Companion %s started (pid %s)", __version__, os.getpid())
+        while stop is None or not stop.is_set():
+            started = time.monotonic()
+            try:
+                await self.step()
+            except Exception:
+                log.exception("Unexpected error in main loop")
+            delay = self.poll - (time.monotonic() - started)
+            # While disconnected, wake often enough to notice a replug quickly,
+            # but the link itself rate-limits connection attempts.
+            delay = max(0.1, delay)
+            if stop is None:
+                await asyncio.sleep(delay)
+            else:
+                # Wake promptly when the On-Off shortcut asks the app to quit.
+                end = time.monotonic() + delay
+                while not stop.is_set():
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        break
+                    await asyncio.sleep(min(0.2, left))
+        if stop is not None and stop.is_set():
+            log.info("Stop requested; shutting down.")
+
+
+async def check(reader, window_lister, link: PiLink) -> int:
+    print("Serial ports:")
+    try:
+        ports = list_ports()
+    except Exception as exc:
+        ports = []
+        print(f"  could not list ports: {exc}")
+    order = [p.device for p in rank_ports(ports)]
+    for p in ports:
+        vid = f"{p.vid:04x}" if p.vid is not None else "----"
+        tag = "bluetooth (skipped)" if is_bluetooth(p) else (
+            "likely Pi gadget" if is_gadget(p) else "candidate")
+        print(f"  {p.device}: VID {vid}  {p.description}  [{tag}]")
+    if not ports:
+        print("  (none)")
+    print("Probe order:", ", ".join(order) or "(none)")
+
+    comp = Companion(reader, window_lister, link)
+    state, thumb = await comp.read_state()
+    print("Current media:", encode_now_playing(state).decode("utf-8").strip())
+    png = make_artwork_png(thumb)
+    print("Artwork:", f"{len(thumb)} bytes from app -> {len(png)} byte 122x122 PNG" if png
+          else "none")
+
+    if link.ensure_connected():
+        print(f"Pi found on {link.port}; sending current state.")
+        link.send(encode_now_playing(state))
+        link.send(encode_artwork(artwork_key(state), png))
+        await asyncio.sleep(0.5)
+        link.disconnect("check finished")
+        return 0
+    print("Pi not found. If the background app is running it may already hold the port;"
+          " check the log instead.")
+    return 1
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Pi now-playing display companion")
+    parser.add_argument("--check", action="store_true", help="show ports and current media, try the Pi once")
+    parser.add_argument("--console", action="store_true", help="also log to the console")
+    parser.add_argument("--verbose", action="store_true", help="debug logging")
+    parser.add_argument("--port", help="preferred COM port, e.g. COM5 (still verified by handshake)")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--toggle", action="store_true",
+                       help="switch the background app off if it is running, or on if it is not")
+    group.add_argument("--on", action="store_true", help="switch the background app on")
+    group.add_argument("--off", action="store_true", help="switch the background app off")
+    group.add_argument("--status", action="store_true", help="print whether the app is ON or OFF")
+    parser.add_argument("--quiet", action="store_true",
+                        help="with --toggle/--on/--off: no message box, print the result instead")
+    args = parser.parse_args(argv)
+
+    control = args.toggle or args.on or args.off or args.status
+
+    if sys.platform != "win32":
+        if sys.stderr is not None:
+            print("This companion only runs on Windows.", file=sys.stderr)
+        return 2
+
+    if not control and not args.check and toggle.is_switched_off(data_dir()):
+        # Switched off with the On-Off shortcut: stay off, also at login.
+        setup_logging(args.verbose, args.console)
+        log.info("Companion is switched off (marker file %s exists); not starting.",
+                 toggle.marker_path(data_dir()))
+        return 0
+
+    log_file = setup_logging(args.verbose, args.console or args.check or (control and args.quiet))
+
+    if control:
+        action = "status" if args.status else "on" if args.on else "off" if args.off else "toggle"
+        return toggle.run_cli(data_dir(), action, quiet=args.quiet or args.status)
+
+    from .winmedia import WindowsMediaReader, list_window_titles
+
+    link = PiLink(preferred_port=args.port)
+    reader = WindowsMediaReader()
+    cfg = load_config(data_dir() / "config.ini")
+    lookup = CoverLookupService(enabled=cfg.online_lookup)
+    log.info("Online cover lookup: %s", "on" if cfg.online_lookup else "off")
+
+    if args.check:
+        print(f"Log file: {log_file}")
+        return asyncio.run(check(reader, list_window_titles, link))
+
+    guard = SingleInstance()
+    if not guard.acquire():
+        log.info("Another instance is already running; exiting.")
+        return 0
+
+    import threading
+
+    stop = threading.Event()
+    listener = toggle.StopListener(stop.set)
+    listener.start()
+
+    comp = Companion(reader, list_window_titles, link, lookup=lookup)
+    try:
+        asyncio.run(comp.run(stop))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        link.disconnect("shutting down")
+    log.info("Companion stopped.")
+    return 0
