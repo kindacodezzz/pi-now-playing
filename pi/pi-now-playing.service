@@ -1,0 +1,15 @@
+[Unit]
+Description=Pi now-playing e-paper display
+After=usb-gadget-now-playing.service
+Wants=usb-gadget-now-playing.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/pi-now-playing/now_playing.py --config /etc/pi-now-playing/config.ini
+Restart=on-failure
+RestartSec=3
+User=root
+# The panel and serial port need hardware access, so the service runs as root.
+
+[Install]
+WantedBy=multi-user.target
