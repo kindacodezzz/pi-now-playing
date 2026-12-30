@@ -19,7 +19,8 @@ from .artwork import ArtworkTracker, artwork_key, encode_artwork, make_artwork_p
 from .config import load_config
 from .coverlookup import CoverLookupService
 from .media import build_state, choose_session
-from .protocol import SendScheduler, encode_now_playing
+from .protocol import SendScheduler, encode_now_playing, encode_settings, encode_time
+from .settings import config_mtime, load_display_settings
 from .serial_link import PiLink, is_bluetooth, is_gadget, list_ports, rank_ports
 from .sources import SourceDetector, is_browser_aumid
 from . import toggle
@@ -127,6 +128,11 @@ class Companion:
         self.artwork = ArtworkTracker()
         self.lookup = lookup
         self._lookup_requested: Optional[str] = None
+        self.config_path = data_dir() / "config.ini"
+        self.display_settings = load_display_settings(self.config_path)
+        self._settings_mtime = config_mtime(self.config_path)
+        self._settings_sent = None
+        self._need_hello_extras = False
 
     async def read_state(self):
         sessions = await self.reader.read_sessions()
@@ -198,10 +204,13 @@ class Companion:
         if self.link.ensure_connected():
             self.scheduler.reset()
             self.artwork.on_connected()
+            self._need_hello_extras = True
+            self._settings_sent = None
         self.link.poll()
 
         if self.link.connected:
             now = time.monotonic()
+            self._reload_settings_if_changed()
             sent_now_playing = False
             if self.scheduler.should_send(self.state, now):
                 if self.link.send(encode_now_playing(self.state)):
@@ -215,6 +224,7 @@ class Companion:
                     if not self.link.send(encode_now_playing(self.state)):
                         return
                     self.scheduler.mark_sent(self.state, now)
+                    sent_now_playing = True
                 if self.link.send(self.artwork.message()):
                     self.artwork.mark_sent()
                     log.info(
@@ -222,6 +232,29 @@ class Companion:
                         self.artwork.key,
                         f"{len(self.artwork.png)} byte PNG" if self.artwork.png else "none",
                     )
+            if sent_now_playing or self._need_hello_extras:
+                self._send_time()
+            if self._need_hello_extras or self._settings_sent != self.display_settings:
+                if self.link.send(encode_settings(self.display_settings.to_message())):
+                    self._settings_sent = self.display_settings
+                    log.debug("Sent display settings")
+                self._need_hello_extras = False
+
+    def _reload_settings_if_changed(self) -> None:
+        mtime = config_mtime(self.config_path)
+        if mtime != self._settings_mtime:
+            self.display_settings = load_display_settings(self.config_path)
+            self._settings_mtime = mtime
+
+    def _send_time(self) -> None:
+        if not self.display_settings.send_time or not self.link.connected:
+            return
+        now = datetime.now().astimezone()
+        offset = now.utcoffset()
+        minutes = int(offset.total_seconds() // 60) if offset is not None else 0
+        unix = int(datetime.now(timezone.utc).timestamp())
+        tz = now.tzname() or ""
+        self.link.send(encode_time(unix, minutes, tz))
 
     async def run(self, stop: Optional["threading.Event"] = None) -> None:
         log.info("Companion %s started (pid %s)", __version__, os.getpid())
@@ -299,9 +332,11 @@ def main(argv=None) -> int:
     group.add_argument("--status", action="store_true", help="print whether the app is ON or OFF")
     parser.add_argument("--quiet", action="store_true",
                         help="with --toggle/--on/--off: no message box, print the result instead")
+    parser.add_argument("--ui", action="store_true", help="open the control window")
     args = parser.parse_args(argv)
 
-    control = args.toggle or args.on or args.off or args.status
+    open_ui = args.ui or (args.toggle and not args.quiet)
+    control = args.toggle or args.on or args.off or args.status or args.ui
 
     if sys.platform != "win32":
         if sys.stderr is not None:
@@ -316,6 +351,21 @@ def main(argv=None) -> int:
         return 0
 
     log_file = setup_logging(args.verbose, args.console or args.check or (control and args.quiet))
+
+    if open_ui:
+        from .control import run as run_control
+        try:
+            return run_control(data_dir())
+        except Exception:
+            log.exception("Control window failed")
+            if args.toggle:
+                log.info("Falling back to the plain on/off toggle")
+                return toggle.run_cli(data_dir(), "toggle", quiet=False)
+            toggle.show_message(
+                "Pi Now-Playing could not open the control window.\n\nSee the log in %LOCALAPPDATA%\\PiNowPlaying\\logs.",
+                error=True,
+            )
+            return 1
 
     if control:
         action = "status" if args.status else "on" if args.on else "off" if args.off else "toggle"

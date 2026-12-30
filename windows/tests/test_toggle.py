@@ -264,6 +264,16 @@ class StartupTests(unittest.TestCase):
             calls = [(c.args[1], c.kwargs["quiet"]) for c in cli.call_args_list]
             self.assertEqual(calls, [("toggle", True), ("status", True), ("off", False)])
 
+    def test_toggle_without_quiet_opens_control_window(self):
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(sys, "platform", "win32"), \
+                 mock.patch.object(app, "data_dir", return_value=Path(d)), \
+                 mock.patch.object(app, "setup_logging"), \
+                 mock.patch("pinowplaying.control.run", return_value=0) as ui:
+                rc = app.main(["--toggle"])
+            self.assertEqual(rc, 0)
+            ui.assert_called_once()
+
 
 class StopLoopTests(unittest.TestCase):
     def test_run_exits_when_stop_set_and_disconnects(self):

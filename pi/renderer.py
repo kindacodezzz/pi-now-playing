@@ -16,6 +16,7 @@ from typing import List, Optional, Sequence, Tuple
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
 
 from protocol import ScreenState
+from progress import format_elapsed, format_left, show_progress, usable_duration
 
 BLACK = 0
 WHITE = 255
@@ -339,6 +340,135 @@ def _message(img: Image.Image, title: str, sub: str) -> None:
     f_sub.draw(d, (tx, y + f_big.line_height() + 2), sub)
 
 
+def _draw_clock_split(img: Image.Image, state: ScreenState) -> None:
+    d = ImageDraw.Draw(img)
+    w, h = img.size
+    scale = h / 122.0
+    big = FontSet(max(28, round(50 * scale)), bold=True)
+    small = FontSet(max(10, round(14 * scale)), bold=True)
+    dayf = FontSet(max(11, round(15 * scale)), bold=True)
+    datef = FontSet(max(10, round(13 * scale)))
+    lx = max(8, round(12 * scale))
+    hhmm = state.clock_hhmm or "--:--"
+    # Keep the divider clear of wide 24-hour times such as 21:41.
+    min_right = max(70, round(78 * scale))
+    while big.size > 28 and lx + big.width(hhmm) + 16 > w - min_right:
+        big = FontSet(big.size - 2, bold=True)
+    time_w = big.width(hhmm)
+    block_h = big.line_height() + ((small.line_height() + 2) if state.clock_ampm else 0)
+    top = max(8, (h - block_h) / 2)
+    big.draw(d, (lx, top), hhmm)
+    if state.clock_ampm:
+        small.draw(d, (lx + 3, top + big.line_height() + 1), state.clock_ampm)
+    divx = int(max(w * 0.58, lx + time_w + max(8, round(10 * scale))))
+    divx = min(divx, w - min_right)
+    d.line([(divx, max(12, round(22 * scale))), (divx, h - max(12, round(22 * scale)))], fill=BLACK)
+    rx = divx + max(8, round(12 * scale))
+    rw = w - rx - max(4, round(6 * scale))
+    day = _ellipsize(dayf, state.clock_day or "", rw)
+    date = state.clock_date or ""
+    if state.clock_show_date:
+        dl = wrap_text(datef, date, rw, 2) if date else []
+    else:
+        dl = []
+    block = dayf.line_height() + (3 + len(dl) * datef.line_height() if dl else 0)
+    y = (h - block) / 2
+    dayf.draw(d, (rx, y), day)
+    y += dayf.line_height() + 3
+    for ln in dl:
+        datef.draw(d, (rx, y), ln)
+        y += datef.line_height()
+
+
+def _draw_clock_big(img: Image.Image, state: ScreenState) -> None:
+    d = ImageDraw.Draw(img)
+    w, h = img.size
+    scale = h / 122.0
+    big = FontSet(max(32, round(58 * scale)), bold=True)
+    small = FontSet(max(11, round(16 * scale)), bold=True)
+    df = FontSet(max(10, round(13 * scale)))
+    hhmm = state.clock_hhmm or "--:--"
+    ampm = state.clock_ampm or ""
+    bw = big.width(hhmm)
+    aw = small.width(ampm) if ampm else 0
+    gap = 5 if ampm else 0
+    total = bw + gap + aw
+    x = (w - total) / 2
+    top = max(8, round(14 * scale))
+    big.draw(d, (x, top), hhmm)
+    if ampm:
+        small.draw(d, (x + bw + gap, top + big.line_height() - small.line_height() - 8 * scale), ampm)
+    line_y = int(h * 0.75)
+    d.line([(w * 0.3, line_y), (w * 0.7, line_y)], fill=BLACK)
+    if state.clock_show_date:
+        date = state.clock_long_date or state.clock_date or ""
+        df.draw(d, ((w - df.width(date)) / 2, line_y + 4), date)
+
+
+def _progress_metrics(state: ScreenState):
+    dur = usable_duration(state.duration)
+    pos = state.position if state.position is not None else 0
+    if dur is None:
+        return None
+    pos = max(0, min(int(pos), dur))
+    left = max(0, dur - pos)
+    frac = pos / dur if dur else 0.0
+    return pos, dur, left, frac
+
+
+def _draw_side_progress(img: Image.Image, state: ScreenState, tx: int, tw: int, margin: int) -> None:
+    metrics = _progress_metrics(state)
+    if metrics is None:
+        return
+    _pos, _dur, left, frac = metrics
+    d = ImageDraw.Draw(img)
+    w, h = img.size
+    scale = h / 122.0
+    tf = FontSet(max(9, round(12 * scale)))
+    label = format_left(left) if state.show_time_left else ""
+    lw = tf.width(label) if label else 0
+    by0 = h - margin - max(8, round(11 * scale))
+    by1 = by0 + max(5, round(6 * scale))
+    label_y = by0 - max(3, round(4 * scale))
+    bx0 = tx
+    bx1 = int(w - margin - (lw + 5 if label else 0))
+    if bx1 - bx0 < 12:
+        bx1 = w - margin
+        label = ""
+    d.rectangle([bx0, by0, bx1, by1], outline=BLACK)
+    fill_w = int(round((bx1 - bx0 - 2) * frac))
+    if fill_w > 0:
+        d.rectangle([bx0 + 1, by0 + 1, bx0 + fill_w, by1 - 1], fill=BLACK)
+    if label:
+        tf.draw(d, (w - margin - lw, label_y), label)
+
+
+def _draw_bottom_progress(img: Image.Image, state: ScreenState, margin: int) -> None:
+    metrics = _progress_metrics(state)
+    if metrics is None:
+        return
+    pos, _dur, left, frac = metrics
+    d = ImageDraw.Draw(img)
+    w, h = img.size
+    scale = h / 122.0
+    tf = FontSet(max(8, round(11 * scale)))
+    el = format_elapsed(pos)
+    left_s = format_left(left) if state.show_time_left else ""
+    y_txt = h - margin - tf.line_height() + 1
+    tf.draw(d, (margin, y_txt), el)
+    if left_s:
+        tf.draw(d, (w - margin - tf.width(left_s), y_txt), left_s)
+    bx0 = int(margin + tf.width(el) + 5)
+    bx1 = int(w - margin - (tf.width(left_s) + 5 if left_s else 0))
+    by0 = h - margin - max(8, round(10 * scale))
+    by1 = by0 + max(5, round(6 * scale))
+    if bx1 - bx0 >= 12:
+        d.rectangle([bx0, by0, bx1, by1], outline=BLACK)
+        fw = int(round((bx1 - bx0 - 2) * frac))
+        if fw > 0:
+            d.rectangle([bx0 + 1, by0 + 1, bx0 + fw, by1 - 1], fill=BLACK)
+
+
 def render(state: ScreenState, width: int = 250, height: int = 122, palette: str = "mono",
            placeholder: bool = True) -> Image.Image:
     """Render a ScreenState to an RGB image of the given landscape size.
@@ -349,6 +479,12 @@ def render(state: ScreenState, width: int = 250, height: int = 122, palette: str
     # Mode "1" so text and lines are drawn without anti-aliasing (crisp on e-paper).
     img = Image.new("1", (width, height), 1)
 
+    if state.mode == "clock":
+        if state.clock_style == "big":
+            _draw_clock_big(img, state)
+        else:
+            _draw_clock_split(img, state)
+        return img.convert("RGB")
     if state.mode == "waiting":
         _message(img, "Waiting for PC",
                  "Connect the PC app over USB" if not state.linked else "Waiting for playback info")
@@ -361,9 +497,34 @@ def render(state: ScreenState, width: int = 250, height: int = 122, palette: str
     margin = max(3, round(4 * scale))
     cover = state.artwork
     show_cover_area = cover is not None or placeholder
+    layout = state.layout if state.layout in ("side", "bottom", "off") else "side"
+    bar = bool(state.show_progress) and show_progress(state.duration, layout)
 
     cover_box = None
-    if show_cover_area:
+    if layout == "bottom" and bar:
+        size = max(48, height - 2 * margin - max(16, round(20 * scale)))
+        size = min(size, height - 2 * margin)
+        cx, cy = margin, max(2, margin - 1)
+        if show_cover_area:
+            if cover is not None:
+                cover_box = (cx, cy, size)
+            else:
+                _placeholder_cover(ImageDraw.Draw(img), cx, cy, size)
+            gap = max(6, round(8 * scale))
+            tx = cx + size + gap
+            tw = width - tx - margin
+            _draw_block(img, state.title, state.artist, tx, cy, tw, size,
+                        title_sizes=[max(11, round(s * scale)) for s in (20, 18, 16, 14, 13)],
+                        artist_sizes=[max(9, round(s * scale)) for s in (14, 13, 12, 11)],
+                        center=False)
+        else:
+            m = max(6, round(8 * scale))
+            _draw_block(img, state.title, state.artist, m, m, width - 2 * m, size,
+                        title_sizes=[max(12, round(s * scale)) for s in (26, 23, 20, 18, 16)],
+                        artist_sizes=[max(10, round(s * scale)) for s in (17, 15, 13)],
+                        center=True)
+        _draw_bottom_progress(img, state, margin)
+    elif show_cover_area:
         size = height - 2 * margin
         cx, cy = margin, margin
         if cover is not None:
@@ -373,16 +534,28 @@ def render(state: ScreenState, width: int = 250, height: int = 122, palette: str
         gap = max(6, round(8 * scale))
         tx = cx + size + gap
         tw = width - tx - margin
-        _draw_block(img, state.title, state.artist, tx, margin, tw, height - 2 * margin,
+        text_h = height - 2 * margin
+        if bar and layout == "side":
+            text_h = max(40, height - margin - max(20, round(24 * scale)) - margin)
+        _draw_block(img, state.title, state.artist, tx, margin, tw, text_h,
                     title_sizes=[max(11, round(s * scale)) for s in (20, 18, 16, 14, 13)],
                     artist_sizes=[max(9, round(s * scale)) for s in (14, 13, 12, 11)],
                     center=False)
+        if bar and layout == "side":
+            _draw_side_progress(img, state, tx, tw, margin)
     else:
         m = max(6, round(8 * scale))
-        _draw_block(img, state.title, state.artist, m, m, width - 2 * m, height - 2 * m,
+        text_h = height - 2 * m
+        if bar and layout == "side":
+            text_h = max(40, height - m - max(20, round(24 * scale)))
+        _draw_block(img, state.title, state.artist, m, m, width - 2 * m, text_h,
                     title_sizes=[max(12, round(s * scale)) for s in (26, 23, 20, 18, 16)],
                     artist_sizes=[max(10, round(s * scale)) for s in (17, 15, 13)],
                     center=True)
+        if bar and layout == "side":
+            _draw_side_progress(img, state, m, width - 2 * m, m)
+        elif bar and layout == "bottom":
+            _draw_bottom_progress(img, state, margin)
     out = img.convert("RGB")
     if cover_box is not None:
         cx, cy, size = cover_box

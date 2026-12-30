@@ -12,6 +12,7 @@ PROTOCOL_VERSION = 1
 DEVICE_NAME = "pi-now-playing"
 BAUD_RATE = 115200
 HEARTBEAT_SECONDS = 15.0
+SEEK_SECONDS = 3.0
 
 VALID_STATUSES = ("playing", "paused", "stopped")
 
@@ -99,6 +100,23 @@ def encode_hello() -> bytes:
     return encode_line({"type": "hello"})
 
 
+def encode_time(unix: int, utc_offset: int, tz: str = "") -> bytes:
+    return encode_line({
+        "type": "time",
+        "v": PROTOCOL_VERSION,
+        "unix": int(unix),
+        "utc_offset": int(utc_offset),
+        "tz": tz or "",
+    })
+
+
+def encode_settings(payload: dict) -> bytes:
+    obj = dict(payload)
+    obj["type"] = "settings"
+    obj["v"] = PROTOCOL_VERSION
+    return encode_line(obj)
+
+
 def parse_line(line) -> Optional[dict]:
     if isinstance(line, (bytes, bytearray)):
         line = bytes(line).decode("utf-8", errors="replace")
@@ -123,24 +141,45 @@ def is_hello_reply(obj: Optional[dict]) -> bool:
 
 
 class SendScheduler:
-    """Decides when to send: on content change, on (re)connect, or heartbeat."""
+    """Decides when to send: on content change, seek, (re)connect, or heartbeat."""
 
-    def __init__(self, heartbeat: float = HEARTBEAT_SECONDS):
+    def __init__(self, heartbeat: float = HEARTBEAT_SECONDS, seek_seconds: float = SEEK_SECONDS):
         self.heartbeat = heartbeat
+        self.seek_seconds = seek_seconds
         self.last_key: Optional[tuple] = None
         self.last_sent_at: Optional[float] = None
+        self.last_position: Optional[int] = None
+        self.last_status: Optional[str] = None
 
     def reset(self) -> None:
         """Call when a connection is (re)established so state is sent at once."""
         self.last_key = None
         self.last_sent_at = None
+        self.last_position = None
+        self.last_status = None
 
     def should_send(self, state: NowPlaying, now: float) -> bool:
         key = state.content_key()
         if self.last_sent_at is None or key != self.last_key:
             return True
+        n = state.normalized()
+        if self._seeked(n, now):
+            return True
         return (now - self.last_sent_at) >= self.heartbeat
 
+    def _seeked(self, state: NowPlaying, now: float) -> bool:
+        if state.position is None or self.last_position is None or self.last_sent_at is None:
+            return False
+        elapsed = max(0.0, now - self.last_sent_at)
+        if state.status == "playing" and self.last_status == "playing":
+            expected = self.last_position + elapsed
+        else:
+            expected = float(self.last_position)
+        return abs(state.position - expected) > self.seek_seconds
+
     def mark_sent(self, state: NowPlaying, now: float) -> None:
-        self.last_key = state.content_key()
+        n = state.normalized()
+        self.last_key = n.content_key()
         self.last_sent_at = now
+        self.last_position = n.position
+        self.last_status = n.status

@@ -374,7 +374,7 @@ The USB data port also powers the Pi, so one cable is enough.
 
 When connected, Windows sees the Pi as a COM port named **USB Serial Device**. The Windows app finds it by sending a hello message and checking the reply. The first time, Windows may take a minute to set up the driver.
 
-Play a song. The screen should change from **Waiting for PC** to the cover, title, and artist.
+Play a song. The screen should change from **Waiting for PC** to the cover, title, artist, and a time-left bar when the player reports a duration.
 
 ---
 
@@ -382,10 +382,12 @@ Play a song. The screen should change from **Waiting for PC** to the cover, titl
 
 - **Starting:** the Windows app starts hidden when you log in, unless you switched it off. The Pi starts its display when it powers up. Plug the Pi in and play something.
 - **What the screen shows:**
-  - Album cover on the left, song title and artist on the right. Paused and playing look the same.
+  - Album cover on the left, song title and artist on the right, and a time-left bar when the duration is known. The bar freezes while paused.
   - **Nothing playing** when playback is stopped or nothing is open.
   - **Waiting for PC** when the PC app is not connected. If nothing arrives from the PC for 45 seconds, the Pi goes back to this screen.
+  - After **2 minutes** stopped, paused, or disconnected, a clock appears. Playing a song returns to the cover promptly.
   - If a song has no cover, a music-note placeholder is shown unless you turn that off.
+  - If a player such as a browser session does not report a duration, the bar is hidden.
 - **Timing:** after a song change the Pi waits up to 1.5 seconds for the cover so the song and cover appear together. If the cover arrives later, the screen refreshes a second time.
 - **Checking it works:** double-click **check.bat** in the `windows` folder. While the background app is running it holds the Pi's port, so the port test may say the Pi was **not found** even though everything works. Look for a line like `Connected to Pi on COM7` in the log instead.
 - **The log file:** `%LOCALAPPDATA%\PiNowPlaying\logs\companion.log`.
@@ -410,18 +412,25 @@ The shortcut has a blue power-button icon. The file `toggle.ico` is **only that 
 
 ### Using the shortcut
 
-Double-click **Pi Now-Playing On-Off**.
+Double-click **Pi Now-Playing On-Off**. A small control window opens. Opening the shortcut again brings that same window forward instead of opening a second copy.
 
-- If the companion is running, the shortcut switches it **OFF**.
-- If it is not running, the shortcut switches it **ON**.
+The large button turns the companion **ON** or **OFF**. The same window also sets:
 
-A small message box says `Pi Now-Playing is now ON.` or `Pi Now-Playing is now OFF.` No black console window stays open. Click **OK**.
+- now-playing layout: bar under the artist, full-width bottom bar, or the original layout with no bar
+- how long to wait before the clock: 30 seconds, 1, 2, 5, or 10 minutes, or Off
+- clock style: time and date side by side, or a big centered time
+- 12-hour or 24-hour time
+- whether a paused song counts toward the clock delay
 
-When it is off, the app stops and releases the Pi's USB connection. The Pi goes back to **Waiting for PC** after about 45 seconds.
+Changes are saved on the PC and applied to the Pi without SSH or a reinstall. The Pi keeps the last settings if the PC is disconnected or the Pi reboots.
 
-**Off stays off.** The setting is saved in `%LOCALAPPDATA%\PiNowPlaying\disabled`. The app does not start again when you restart the PC or log in. It stays off until you double-click the same shortcut again.
+When the companion is off, the app stops and releases the Pi's USB connection. The Pi goes back to **Waiting for PC** after about 45 seconds, then to the clock after the idle delay.
 
-If you click the shortcut again within about 2 seconds, or while the last click is still being handled, it does not switch a second time. The message box just shows whether it is ON or OFF.
+Existing Desktop, Start menu, and pinned taskbar shortcuts keep working after an update. They still launch `--toggle`, which now opens this window. If the window cannot open, the error is written to the log and the shortcut falls back to switching the companion on or off.
+
+**Off stays off.** The setting is saved in `%LOCALAPPDATA%\PiNowPlaying\disabled`. The app does not start again when you restart the PC or log in. It stays off until you open the control window and turn it on.
+
+Opening the shortcut a second time brings the existing control window forward. It does not open a duplicate window.
 
 Running `install.bat` again switches the app back ON.
 
@@ -463,14 +472,14 @@ cd "$env:LOCALAPPDATA\PiNowPlaying"
 .\venv\Scripts\python.exe -m pinowplaying --on --quiet
 ```
 
-Toggle, with no message box:
+Toggle immediately, with no window:
 
 ```powershell
 cd "$env:LOCALAPPDATA\PiNowPlaying"
 .\venv\Scripts\python.exe -m pinowplaying --toggle --quiet
 ```
 
-`--quiet` prints the result and skips the message box. `--on` and `--off` switch immediately, even inside the 2-second double-click window.
+`--toggle` without `--quiet` opens the control window, which is what the shortcut does. `--quiet` prints the result and skips the window. `--on` and `--off` switch immediately, even inside the 2-second double-click window. `--ui` also opens the control window.
 
 ---
 
@@ -554,11 +563,20 @@ The app reads its settings only when it starts, so restart the app after changin
 |---|---|---|
 | `[display] driver` | `epd2in13_V4` | The e-paper driver. Change this if the HAT is not a black/white V4. |
 | `[display] rotate` | `0` | `0` or `180`. Use `180` if the image is upside down. |
-| `[display] full_refresh_every` | `10` | Full refresh after this many partial refreshes, to clear ghosting. |
+| `[display] full_refresh_every` | `60` | Full refresh after this many partial refreshes, to clear ghosting. An older config that still says `10` is treated as `60` so the bar does not flash every minute. |
 | `[display] placeholder_when_no_artwork` | `yes` | `yes` shows a music-note placeholder when there is no cover; `no` gives the full width to the title and artist. |
 | `[display] sleep_when_idle` | `yes` | Puts the panel to sleep while **Waiting for PC** or **Nothing playing** is shown. |
 | `[timing] disconnect_seconds` | `45` | Seconds without a message from the PC before showing **Waiting for PC**. |
 | `[timing] artwork_wait_seconds` | `1.5` | How long to wait for the cover after a song change. |
+| `[progress] layout` | `side` | `side` bar under the artist, `bottom` full-width bar, or `off` for the original layout. |
+| `[progress] update_seconds` | `5` | How often the bar may redraw while playing, on panels with partial refresh. |
+| `[refresh] full_refresh_minutes` | `15` | Full refresh after this many minutes of partial-only updating. |
+| `[clock] after_seconds` | `120` | Idle seconds before the clock. `0` turns the clock off. |
+| `[clock] style` | `split` | `split` is time and date side by side; `big` is a large centered time. |
+| `[clock] format` | `12` | `12` or `24`. |
+| `[clock] paused_counts_as_idle` | `yes` | `yes` lets a paused song count toward the clock delay. |
+
+The Windows control window is the usual way to change layout and clock options. Those choices are stored on the Pi in `/var/lib/pi-now-playing/settings.json` and override the matching config values after the first change from Windows. An existing `config.ini` without the new keys still gets the defaults above.
 
 Leave `serial.port` (`/dev/ttyGS0`), `serial.baud` (`115200`), and `library_path` at their defaults. `sim_dir` and `sim_size` are only for testing without a screen.
 
@@ -575,6 +593,12 @@ The Windows app has one setting, in `%LOCALAPPDATA%\PiNowPlaying\config.ini`:
 | Setting | Default | What it does |
 |---|---|---|
 | `[artwork] online_lookup` | `yes` | `yes` looks up a cover online when Windows has none; `no` turns that off. Restart the app after changing it. |
+| `[time] send_time` | `yes` | `yes` sends the PC clock to the Pi for the idle clock. |
+| `[display] layout` | `side` | Now-playing layout. The control window writes this. |
+| `[display] clock_after` | `120` | Seconds before the idle clock, or `0` for off. |
+| `[display] clock_style` | `split` | `split` or `big`. |
+| `[display] clock_format` | `12` | `12` or `24`. |
+| `[display] paused_idle` | `yes` | Whether a paused song counts toward the clock. |
 
 If the file cannot be read, or the value is not a valid yes/no value (`yes`/`no`, `true`/`false`, `on`/`off`, `1`/`0`), the app logs `Could not read config` and uses the default, which is on.
 

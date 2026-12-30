@@ -3,7 +3,8 @@
 This small background app runs on your Windows PC. It reads what Windows says is
 currently playing (YouTube, Amazon Music, Spotify, VLC, and so on) and sends it
 over USB to the Raspberry Pi now-playing display. It follows the shared
-`INTERFACE.md` protocol, including the 122x122 album-art message.
+`INTERFACE.md` protocol, including the 122x122 album-art message, the PC clock,
+and display settings from the control window.
 
 Full setup steps are in [SETUP.md](../SETUP.md).
 
@@ -65,24 +66,29 @@ port first. The port still has to answer the handshake.
 ## Turning it on and off
 
 Double-click **Pi Now-Playing On-Off** on your Desktop, or find it in the Start
-Menu (under All apps). Each double-click switches the background app:
+Menu (under All apps). The shortcut opens a small control window. Opening it
+again brings the same window forward.
 
-- if it is running, it is switched **OFF**;
-- if it is not running, it is switched **ON**.
+The large button turns the companion **ON** or **OFF**. The window also sets the
+now-playing layout, clock delay, clock style, 12/24-hour format, and whether a
+paused song counts toward the clock. Those choices apply to the Pi live and are
+saved on both sides.
 
-A small message box says `Pi Now-Playing is now ON.` or `Pi Now-Playing is now OFF.`
-No console window opens. The shortcut has a blue power-button icon.
+The shortcut has a blue power-button icon. Existing pinned shortcuts keep
+working after an update because they still launch `--toggle`, which now opens
+the window. The window uses the Windows API directly and does not need tkinter.
+If the window cannot open, the failure is written to the log and the shortcut
+falls back to the plain on/off toggle.
 
 When switched off, the app stops and releases the Pi's USB serial (COM) port.
 The off state is remembered: a file named `disabled` is kept in
 `%LOCALAPPDATA%\PiNowPlaying`, and while it exists the automatic start at login
 does nothing. The app stays off after a restart or after you sign out and back
-in, until you switch it on again with the same shortcut. Switching on deletes
+in, until you open the control window and turn it on. Switching on deletes
 that file and starts the app.
 
-Clicking the shortcut again within about 2 seconds, or while the previous click
-is still being handled, does not switch it again; the message box shows the
-current state instead. Running install.bat (install or update) switches it ON.
+Opening the shortcut again brings the existing control window forward.
+Running install.bat (install or update) switches the companion ON.
 
 To check or change the state without a message box, from a terminal:
 
@@ -92,7 +98,11 @@ venv\Scripts\python.exe -m pinowplaying --status
 venv\Scripts\python.exe -m pinowplaying --off --quiet
 venv\Scripts\python.exe -m pinowplaying --on --quiet
 venv\Scripts\python.exe -m pinowplaying --toggle --quiet
+venv\Scripts\python.exe -m pinowplaying --ui
 ```
+
+`--toggle` without `--quiet` opens the control window. `--toggle --quiet` still
+switches immediately for scripts.
 
 `--status` prints `State: ON` or `State: OFF`, whether it is running, and whether
 it is switched off.
@@ -143,9 +153,13 @@ deletes `%LOCALAPPDATA%\PiNowPlaying`. Python itself stays installed.
 ## What it sends
 
 - `now_playing`: title, artist, album, source, status, position, and duration. It is
-  sent as soon as the title, artist, album, source, or status changes, every 15
-  seconds as a heartbeat, and right after connecting. If nothing is playing, it
-  sends status `stopped`.
+  sent as soon as the title, artist, album, source, or status changes, when the
+  position jumps by more than 3 seconds, every 15 seconds as a heartbeat, and
+  right after connecting. If nothing is playing, it sends status `stopped`.
+- `time`: UTC seconds and the local UTC offset, after connecting and with each
+  heartbeat, so the Pi clock can show the correct local time.
+- `settings`: layout and clock options from the control window, after connecting
+  and whenever those options change. An older Pi ignores these extra messages.
 - `artwork`: a 122x122 PNG as base64, with key `title|artist`. It is sent right
   after the matching `now_playing` when the track or the artwork changes, and
   again after each reconnect. Heartbeats do not resend it. If there is no
@@ -185,6 +199,7 @@ deletes `%LOCALAPPDATA%\PiNowPlaying`. Python itself stays installed.
 - `install.bat`, `uninstall.bat`, `check.bat`
 - `toggle.ico`: icon for the On-Off shortcuts
 - `requirements.txt`
-- `config.ini`: default settings (online cover lookup on/off)
+- `config.ini`: default settings (online cover lookup, clock, and layout)
+- `pinowplaying\control.py` and `settings.py`: the control window and saved display options
 - `pinowplaying\`: the app (`python -m pinowplaying`), including `toggle.py` (the on/off switch)
 - `tests\`: unit tests (`python -m unittest discover -s tests -v`)

@@ -144,7 +144,8 @@ class CompanionArtworkTests(unittest.TestCase):
                                                 is_current=True)]
         self.step()
         msgs = self.sent()
-        self.assertEqual([m["type"] for m in msgs], ["hello", "now_playing", "artwork"])
+        types = [m["type"] for m in msgs]
+        self.assertEqual(types[:3], ["hello", "now_playing", "artwork"])
         self.assertEqual(msgs[2]["key"], "Song1|Artist")
         self.assertIsNone(msgs[2]["data"])
 
@@ -152,9 +153,10 @@ class CompanionArtworkTests(unittest.TestCase):
         self.reader.sessions[0].thumbnail = art1
         self.step()
         msgs = self.sent()
-        self.assertEqual([m["type"] for m in msgs[-2:]], ["now_playing", "artwork"])
-        self.assertIsNotNone(msgs[-1]["data"])
-        self.assertEqual(msgs[-1]["key"], "Song1|Artist")
+        art_idx = max(i for i, m in enumerate(msgs) if m["type"] == "artwork")
+        self.assertEqual(msgs[art_idx - 1]["type"], "now_playing")
+        self.assertIsNotNone(msgs[art_idx]["data"])
+        self.assertEqual(msgs[art_idx]["key"], "Song1|Artist")
 
         # Heartbeats resend now_playing but never artwork.
         count_before = len(msgs)
@@ -164,17 +166,19 @@ class CompanionArtworkTests(unittest.TestCase):
         msgs = self.sent()
         later = msgs[count_before:]
         self.assertTrue(later)
-        self.assertTrue(all(m["type"] == "now_playing" for m in later))
-        self.assertGreaterEqual(len(later), 2)
+        self.assertTrue(all(m["type"] in ("now_playing", "time") for m in later))
+        self.assertGreaterEqual(sum(1 for m in later if m["type"] == "now_playing"), 2)
+        self.assertFalse(any(m["type"] == "artwork" for m in later))
 
         # Track change with new artwork: now_playing then artwork.
         self.reader.sessions = [SessionSnapshot("chrome.exe", "Song2", "Artist", playback_status=PB_PLAYING,
                                                 is_current=True, thumbnail=art2)]
         self.step()
         msgs = self.sent()
-        self.assertEqual([m["type"] for m in msgs[-2:]], ["now_playing", "artwork"])
-        self.assertEqual(msgs[-2]["title"], "Song2")
-        self.assertEqual(msgs[-1]["key"], "Song2|Artist")
+        art_idx = max(i for i, m in enumerate(msgs) if m["type"] == "artwork")
+        self.assertEqual(msgs[art_idx - 1]["type"], "now_playing")
+        self.assertEqual(msgs[art_idx - 1]["title"], "Song2")
+        self.assertEqual(msgs[art_idx]["key"], "Song2|Artist")
 
         # Unplug, replug: after new handshake, current state then current artwork.
         self.pi.unplugged = True
@@ -186,7 +190,7 @@ class CompanionArtworkTests(unittest.TestCase):
         self.assertTrue(self.link.connected)
         self.assertIsNot(self.pi, old)
         msgs = self.sent()
-        self.assertEqual([m["type"] for m in msgs], ["hello", "now_playing", "artwork"])
+        self.assertEqual([m["type"] for m in msgs[:3]], ["hello", "now_playing", "artwork"])
         self.assertEqual(msgs[2]["key"], "Song2|Artist")
         self.assertIsNotNone(msgs[2]["data"])
 

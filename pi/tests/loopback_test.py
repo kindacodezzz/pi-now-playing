@@ -7,9 +7,9 @@ from preview import sample_cover, cover_png_b64
 
 COVER = cover_png_b64(sample_cover())
 
-def np(title, artist, status="playing", pos=0):
+def np(title, artist, status="playing", pos=0, duration=200):
     return (json.dumps({"type": "now_playing", "v": 1, "title": title, "artist": artist, "album": "Alb",
-                        "source": "YouTube", "status": status, "position": pos, "duration": 200}) + "\n").encode()
+                        "source": "YouTube", "status": status, "position": pos, "duration": duration}) + "\n").encode()
 
 def art(key, data):
     return (json.dumps({"type": "artwork", "v": 1, "key": key, "format": "png", "data": data}) + "\n").encode()
@@ -23,7 +23,10 @@ def main():
     sim = tempfile.mkdtemp(prefix="np-sim-")
     cfg = os.path.join(sim, "config.ini")
     with open(cfg, "w") as f:
-        f.write("[display]\ndriver = sim\nsim_dir = %s\n[timing]\ndisconnect_seconds = 6\nartwork_wait_seconds = 1.0\n" % sim)
+        f.write("[display]\ndriver = sim\nsim_dir = %s\nstate_dir = %s\n"
+                "[timing]\ndisconnect_seconds = 6\nartwork_wait_seconds = 1.0\n"
+                "[progress]\nupdate_seconds = 30\n"
+                "[clock]\nafter_seconds = 120\n" % (sim, sim))
     proc = subprocess.Popen([sys.executable, os.path.join(HERE, "now_playing.py"), "--config", cfg, "--port", slave_name],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     results = []
@@ -43,24 +46,32 @@ def main():
         n0 = len(refreshes(sim))
 
         # Track + artwork right after: expect one refresh
-        os.write(master, np("Midnight City", "M83"))
+        os.write(master, np("Midnight City", "M83", pos=10))
         time.sleep(0.2)
         os.write(master, art("Midnight City|M83", COVER))
         time.sleep(1.0)
         n1 = len(refreshes(sim))
         check("track + artwork => single refresh (got %d)" % (n1 - n0), n1 - n0 == 1)
 
-        # Heartbeats with changing position: no refresh
-        for p in (15, 30, 45):
+        # Heartbeats whose position follows playback should not redraw until
+        # the bar cadence; a 15-second jump would look like a seek.
+        for p in (11, 12, 13):
             os.write(master, np("Midnight City", "M83", pos=p))
             time.sleep(0.3)
         n2 = len(refreshes(sim))
-        check("heartbeats/position changes => no refresh", n2 == n1)
+        check("smooth heartbeats => no refresh yet", n2 == n1)
 
-        # Pause/resume: same picture, no refresh
-        os.write(master, np("Midnight City", "M83", status="paused"))
+        # A seek jumps the bar immediately.
+        os.write(master, np("Midnight City", "M83", pos=80))
         time.sleep(0.5)
-        check("pause => no refresh (status not displayed)", len(refreshes(sim)) == n2)
+        n_seek = len(refreshes(sim))
+        check("seek => one refresh", n_seek - n2 == 1)
+
+        # Pause freezes the bar at the current position.
+        os.write(master, np("Midnight City", "M83", status="paused", pos=80))
+        time.sleep(0.5)
+        check("pause at same position => no extra refresh", len(refreshes(sim)) == n_seek)
+        n2 = n_seek
 
         # New track, artwork null
         os.write(master, np("Bohemian Rhapsody", "Queen"))
