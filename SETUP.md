@@ -426,7 +426,7 @@ Changes are saved on the PC and applied to the Pi without SSH or a reinstall. Th
 
 When the companion is off, the app stops and releases the Pi's USB connection. The Pi goes back to **Waiting for PC** after about 45 seconds, then to the clock after the idle delay.
 
-Existing Desktop, Start menu, and pinned taskbar shortcuts keep working after an update. They still launch `--toggle`, which now opens this window.
+Existing Desktop, Start menu, and pinned taskbar shortcuts keep working after an update. They still launch `--toggle`, which now opens this window. If the window cannot open, the error is written to the log and the shortcut falls back to switching the companion on or off.
 
 **Off stays off.** The setting is saved in `%LOCALAPPDATA%\PiNowPlaying\disabled`. The app does not start again when you restart the PC or log in. It stays off until you open the control window and turn it on.
 

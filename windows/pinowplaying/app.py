@@ -354,7 +354,18 @@ def main(argv=None) -> int:
 
     if open_ui:
         from .control import run as run_control
-        return run_control(data_dir())
+        try:
+            return run_control(data_dir())
+        except Exception:
+            log.exception("Control window failed")
+            if args.toggle:
+                log.info("Falling back to the plain on/off toggle")
+                return toggle.run_cli(data_dir(), "toggle", quiet=False)
+            toggle.show_message(
+                "Pi Now-Playing could not open the control window.\n\nSee the log in %LOCALAPPDATA%\\PiNowPlaying\\logs.",
+                error=True,
+            )
+            return 1
 
     if control:
         action = "status" if args.status else "on" if args.on else "off" if args.off else "toggle"

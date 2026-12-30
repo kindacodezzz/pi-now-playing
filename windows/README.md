@@ -77,6 +77,8 @@ saved on both sides.
 The shortcut has a blue power-button icon. Existing pinned shortcuts keep
 working after an update because they still launch `--toggle`, which now opens
 the window. The window uses the Windows API directly and does not need tkinter.
+If the window cannot open, the failure is written to the log and the shortcut
+falls back to the plain on/off toggle.
 
 When switched off, the app stops and releases the Pi's USB serial (COM) port.
 The off state is remembered: a file named `disabled` is kept in
