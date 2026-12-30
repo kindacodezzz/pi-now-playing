@@ -24,6 +24,9 @@ if HERE not in sys.path:
 
 from protocol import DISCONNECT_TIMEOUT, LineAssembler, Session  # noqa: E402
 from renderer import render  # noqa: E402
+from progress import estimate_position, is_seek, show_progress  # noqa: E402
+from clock import Clock, format_clock  # noqa: E402
+from settings import SettingsStore, from_config as settings_from_config  # noqa: E402
 import display as display_mod  # noqa: E402
 
 log = logging.getLogger("now_playing")
@@ -38,27 +41,81 @@ DEFAULTS = {
     "display": {
         "driver": display_mod.DEFAULT_DRIVER,
         "rotate": "0",
-        "full_refresh_every": "10",
+        "full_refresh_every": "60",
         "library_path": "/opt/pi-now-playing/vendor",
         "placeholder_when_no_artwork": "yes",
         "sleep_when_idle": "yes",
         "sim_dir": "/tmp/pi-now-playing-sim",
         "sim_size": "250x122",
+        "state_dir": "/var/lib/pi-now-playing",
     },
     "timing": {
         "disconnect_seconds": str(int(DISCONNECT_TIMEOUT)),
         "artwork_wait_seconds": "1.5",
     },
+    "progress": {
+        "enabled": "yes",
+        "layout": "side",
+        "update_seconds": "5",
+        "show_time_left": "yes",
+    },
+    "refresh": {
+        "full_refresh_every": "60",
+        "full_refresh_minutes": "15",
+    },
+    "clock": {
+        "enabled": "yes",
+        "after_seconds": "120",
+        "paused_counts_as_idle": "yes",
+        "style": "split",
+        "format": "12",
+        "show_date": "yes",
+        "full_every": "30",
+        "return_full": "yes",
+        "when_unsynced": "dashes",
+        "timezone_offset_minutes": "",
+    },
 }
+
+
+def _state_dir(cfg: configparser.ConfigParser) -> str:
+    path = cfg.get("display", "state_dir", fallback="/var/lib/pi-now-playing")
+    try:
+        os.makedirs(path, exist_ok=True)
+        probe = os.path.join(path, ".write-test")
+        with open(probe, "w", encoding="utf-8") as fh:
+            fh.write("ok")
+        os.remove(probe)
+        return path
+    except OSError:
+        fallback = "/tmp/pi-now-playing-state"
+        os.makedirs(fallback, exist_ok=True)
+        return fallback
+
+
+def _full_refresh_every(cfg: configparser.ConfigParser) -> int:
+    file_cfg = getattr(cfg, "_file_cfg", None)
+    if file_cfg is not None and file_cfg.has_option("refresh", "full_refresh_every"):
+        return max(1, file_cfg.getint("refresh", "full_refresh_every"))
+    if file_cfg is not None and file_cfg.has_option("display", "full_refresh_every"):
+        value = file_cfg.getint("display", "full_refresh_every")
+        if value == 10:
+            # Old shipped default. With a progress bar, 10 partials is under a minute.
+            return 60
+        return max(1, value)
+    return max(1, cfg.getint("refresh", "full_refresh_every"))
 
 
 def load_config(path: Optional[str]) -> configparser.ConfigParser:
     cfg = configparser.ConfigParser()
     cfg.read_dict(DEFAULTS)
+    file_cfg = configparser.ConfigParser()
     if path and os.path.exists(path):
         cfg.read(path)
+        file_cfg.read(path)
     elif path and path != DEFAULT_CONFIG:
         raise SystemExit("config file not found: %s" % path)
+    cfg._file_cfg = file_cfg  # type: ignore[attr-defined]
     return cfg
 
 
@@ -159,28 +216,133 @@ class App:
         self.pending_key: Optional[str] = None
         self.panel_asleep_for_idle = False
         self.refresh_count = 0
+        self.state_dir = _state_dir(cfg)
+        self.store = SettingsStore(self.state_dir, settings_from_config(cfg))
+        offset_raw = cfg.get("clock", "timezone_offset_minutes", fallback="").strip()
+        config_offset = int(offset_raw) if offset_raw.lstrip("-").isdigit() else None
+        self.clock = Clock(self.state_dir, config_offset=config_offset, set_clock=True)
+        self.full_every = _full_refresh_every(cfg)
+        self.panel.full_every = self.full_every
+        try:
+            self.full_minutes = cfg.getfloat("refresh", "full_refresh_minutes")
+        except Exception:
+            self.full_minutes = 15.0
+        self.last_full_mono: Optional[float] = None
+        self.last_kind: Optional[str] = None
+        self.nonplay_since: Optional[float] = None
+        self.shown_position: Optional[int] = None
+        self.last_bar_mono: Optional[float] = None
+        self.last_clock_key: Optional[tuple] = None
+        self.clock_partials = 0
+        self.force_redraw = False
+        self._seen_np_rx: Optional[float] = None
 
     def handle_bytes(self, data: bytes, now: float, port: Optional[SerialPort]) -> None:
         for line in self.lines.feed(data):
+            prev_est = None
+            np = self.session.now_playing
+            if np is not None:
+                prev_est = estimate_position(
+                    np.position, np.duration, np.status, self.session.now_playing_rx, now)
             reply = self.session.on_line(line, now)
             if self.session.last_ignored:
                 log.debug("ignored line: %s", self.session.last_ignored)
                 self.session.last_ignored = None
+            if self.session.last_time is not None:
+                t = self.session.last_time
+                self.clock.apply_pc_time(t.unix, t.utc_offset, now_mono=now)
+                self.session.last_time = None
+            if self.session.last_settings is not None:
+                self.store.apply_message(self.session.last_settings)
+                self.session.last_settings = None
+                self.force_redraw = True
+            np = self.session.now_playing
+            if np is not None and self.session.now_playing_rx == now:
+                if is_seek(prev_est, np.position):
+                    self.force_redraw = True
+                    self.shown_position = np.position
+                    self.last_bar_mono = now
             if reply and port is not None:
                 if port.write(reply):
                     log.info("handshake: replied to hello")
                 else:
                     log.warning("failed to send hello reply")
 
+    def _kind_for(self, media_mode: str, now: float) -> str:
+        settings = self.store.settings
+        playing = media_mode == "playing"
+        paused_idle = media_mode == "paused" and settings.paused_counts_as_idle
+        idle_like = media_mode in ("waiting", "idle") or paused_idle
+        if playing:
+            self.nonplay_since = None
+            return "song"
+        if media_mode == "paused" and not settings.paused_counts_as_idle:
+            self.nonplay_since = None
+            return "song"
+        if idle_like:
+            if self.nonplay_since is None:
+                if media_mode == "waiting" and self.session.last_rx is not None:
+                    self.nonplay_since = self.session.last_rx
+                else:
+                    self.nonplay_since = now
+            if (settings.clock_enabled and settings.clock_after_seconds > 0
+                    and now - self.nonplay_since >= settings.clock_after_seconds):
+                if self.clock.trusted(now) or settings.when_unsynced == "dashes":
+                    return "clock"
+            return media_mode if media_mode in ("waiting", "idle") else "song"
+        return media_mode
+
+    def _song_state(self, state, now: float):
+        settings = self.store.settings
+        np = self.session.now_playing
+        layout = settings.layout if settings.progress_enabled else "off"
+        pos = state.position
+        if np is not None:
+            est = estimate_position(np.position, np.duration, np.status,
+                                    self.session.now_playing_rx, now)
+            cadence = settings.update_seconds
+            if not self.panel.supports_partial:
+                cadence = max(cadence, 60)
+            if np.status == "playing" and show_progress(np.duration, layout):
+                due = (self.force_redraw or self.last_bar_mono is None
+                       or now - self.last_bar_mono >= cadence
+                       or self.shown_position is None)
+                if due:
+                    self.shown_position = est
+                    self.last_bar_mono = now
+                pos = self.shown_position
+            else:
+                pos = est
+                self.shown_position = est
+        bar = settings.progress_enabled and show_progress(state.duration, layout)
+        return replace_state(state, position=pos, layout=layout, show_progress=bar,
+                             show_time_left=settings.show_time_left)
+
+    def _clock_state(self, now: float):
+        from protocol import ScreenState
+        settings = self.store.settings
+        face = format_clock(self.clock.local_datetime(now), settings.clock_format, settings.clock_style)
+        return ScreenState(
+            mode="clock",
+            clock_hhmm=face["hhmm"],
+            clock_ampm=face["ampm"],
+            clock_day=face["day"],
+            clock_date=face["date"],
+            clock_long_date=face["long_date"],
+            clock_style=settings.clock_style,
+            clock_show_date=settings.clock_show_date,
+        )
+
     def update_display(self, now: float) -> None:
         self.session.tick(now)
-        state = self.session.screen_state()
-        pending = self.session.artwork_pending()
+        media = self.session.screen_state()
+        kind = self._kind_for(media.mode, now)
+        pending = self.session.artwork_pending() and kind == "song"
 
         if pending:
-            if self.pending_since is None or self.pending_key != state.key:
+            if self.pending_since is None or self.pending_key != media.key:
                 self.pending_since = now
-                self.pending_key = state.key
+                self.pending_key = media.key
             if now - self.pending_since < self.artwork_wait:
                 # Give the artwork message (sent right after now_playing) a
                 # moment to arrive so the track change needs only one refresh.
@@ -189,21 +351,75 @@ class App:
             self.pending_since = None
             self.pending_key = None
 
+        if kind == "clock":
+            state = self._clock_state(now)
+            clock_key = (state.clock_hhmm, state.clock_ampm, state.clock_day, state.clock_date,
+                         state.clock_style)
+            if not self.panel.supports_partial and state.clock_hhmm and state.clock_hhmm != "--:--":
+                # Full-refresh panels: update the clock every 5 minutes to avoid
+                # flashing once a minute.
+                minute = int(state.clock_hhmm.split(":")[-1]) if ":" in state.clock_hhmm else 0
+                if self.last_kind == "clock" and minute % 5 != 0 and not self.force_redraw:
+                    self._maybe_sleep(kind)
+                    return
+            minute_changed = clock_key != self.last_clock_key
+            if not minute_changed and not self.force_redraw and self.last_kind == "clock":
+                self._maybe_sleep(kind)
+                return
+            self.last_clock_key = clock_key
+        elif kind == "song":
+            state = self._song_state(media, now)
+        else:
+            state = media
+
         w, h = self.panel.size
         img = render(state, w, h, palette=self.panel.palette, placeholder=self.placeholder)
         data = img.tobytes()
-        idle = state.mode in ("waiting", "idle")
-        if data != self.last_image_bytes:
-            kind = self.panel.show(img)
-            self.last_image_bytes = data
-            self.refresh_count += 1
-            log.info("display refreshed (%s): mode=%s title=%r artist=%r artwork=%s",
-                     kind, state.mode, state.title, state.artist, state.artwork is not None)
-        if idle and self.sleep_when_idle and not self.panel.asleep:
-            # Static screen: put the panel into deep sleep to protect it.
+        switched = self.last_kind is not None and kind != self.last_kind
+        force_full = False
+        if switched:
+            if kind == "song" and self.last_kind == "clock" and not self.store.settings.return_full:
+                force_full = False
+            else:
+                force_full = True
+        if self.last_full_mono is not None and self.full_minutes > 0:
+            if now - self.last_full_mono >= self.full_minutes * 60:
+                force_full = True
+        if kind == "clock" and self.clock_partials >= self.store.settings.clock_full_every:
+            force_full = True
+
+        if data != self.last_image_bytes or self.force_redraw or force_full:
+            if data != self.last_image_bytes or force_full or switched:
+                kind_refresh = self.panel.show(img, force_full=force_full)
+                self.last_image_bytes = data
+                self.refresh_count += 1
+                if kind_refresh == "full":
+                    self.last_full_mono = now
+                    self.clock_partials = 0
+                elif kind == "clock":
+                    self.clock_partials += 1
+                log.info("display refreshed (%s): mode=%s title=%r artist=%r artwork=%s",
+                         kind_refresh, state.mode, state.title, state.artist, state.artwork is not None)
+            self.force_redraw = False
+            self.last_kind = kind
+        else:
+            self.last_kind = kind
+        self._maybe_sleep(kind)
+
+    def _maybe_sleep(self, kind: str) -> None:
+        # Sleep on static waiting/stopped screens. Keep the panel awake while a
+        # song or the clock is updating so partial refresh can continue.
+        # Non-partial panels sleep after the clock is drawn; the next minute
+        # wakes with a full refresh, which those panels need anyway.
+        idle_static = kind in ("waiting", "idle")
+        clock_sleep = kind == "clock" and not self.panel.supports_partial
+        if (idle_static or clock_sleep) and self.sleep_when_idle and not self.panel.asleep:
             self.panel.sleep()
-        elif not idle and self.panel.asleep:
-            pass
+
+
+def replace_state(state, **kwargs):
+    from dataclasses import replace
+    return replace(state, **kwargs)
 
 
 def build_panel(cfg: configparser.ConfigParser, driver_override: Optional[str]) -> display_mod.Panel:
@@ -219,7 +435,7 @@ def build_panel(cfg: configparser.ConfigParser, driver_override: Optional[str]) 
         sim_dir=cfg.get("display", "sim_dir"),
         sim_size=(sw, sh),
         rotate=cfg.getint("display", "rotate"),
-        full_every=cfg.getint("display", "full_refresh_every"),
+        full_every=_full_refresh_every(cfg),
     )
 
 

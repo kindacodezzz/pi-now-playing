@@ -329,7 +329,7 @@ def companion_pids(procs: list[dict], install_dir: Path, exclude: set[int]) -> l
     `-m pinowplaying` children (the base-Python child of a venv launcher)."""
     root = str(install_dir).replace("/", "\\").lower().rstrip("\\") + "\\"
     by_pid = {int(p.get("ProcessId") or 0): p for p in procs}
-    control = ("--toggle", "--status", "--check", "--on", "--off")
+    control = ("--toggle", "--status", "--check", "--on", "--off", "--ui")
 
     def cmdline(p) -> str:
         return (p.get("CommandLine") or "").lower()

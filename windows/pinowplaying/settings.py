@@ -1,0 +1,151 @@
+"""Display options shared by the control window and the companion."""
+from __future__ import annotations
+
+import configparser
+import logging
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Optional
+
+log = logging.getLogger("pinowplaying.settings")
+
+LAYOUTS = ("side", "bottom", "off")
+CLOCK_STYLES = ("split", "big")
+CLOCK_DELAYS = (30, 60, 120, 300, 600, 0)
+
+LAYOUT_LABELS = (
+    ("side", "Bar under the artist"),
+    ("bottom", "Full-width bottom bar"),
+    ("off", "No progress bar"),
+)
+STYLE_LABELS = (
+    ("split", "Time and date side by side"),
+    ("big", "Big centered time"),
+)
+DELAY_LABELS = (
+    (30, "30 seconds"),
+    (60, "1 minute"),
+    (120, "2 minutes"),
+    (300, "5 minutes"),
+    (600, "10 minutes"),
+    (0, "Off"),
+)
+FORMAT_LABELS = (
+    (12, "12-hour"),
+    (24, "24-hour"),
+)
+
+
+def _yes(value, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text in ("1", "yes", "true", "on"):
+        return True
+    if text in ("0", "no", "false", "off"):
+        return False
+    return default
+
+
+@dataclass(frozen=True)
+class DisplaySettings:
+    layout: str = "side"
+    clock_after: int = 120
+    clock_style: str = "split"
+    clock_format: int = 12
+    paused_idle: bool = True
+    send_time: bool = True
+
+    def normalized(self) -> "DisplaySettings":
+        layout = self.layout if self.layout in LAYOUTS else "side"
+        after = self.clock_after if self.clock_after in CLOCK_DELAYS else 120
+        style = self.clock_style if self.clock_style in CLOCK_STYLES else "split"
+        fmt = 24 if int(self.clock_format) == 24 else 12
+        return replace(self, layout=layout, clock_after=after, clock_style=style,
+                       clock_format=fmt, paused_idle=bool(self.paused_idle),
+                       send_time=bool(self.send_time))
+
+    def to_message(self) -> dict:
+        n = self.normalized()
+        return {
+            "type": "settings",
+            "v": 1,
+            "layout": n.layout,
+            "clock": "on" if n.clock_after else "off",
+            "clock_after": n.clock_after,
+            "clock_style": n.clock_style,
+            "clock_format": n.clock_format,
+            "paused_idle": n.paused_idle,
+        }
+
+
+DEFAULTS = DisplaySettings()
+
+
+def load_display_settings(path: Path) -> DisplaySettings:
+    cfg = DEFAULTS
+    parser = configparser.ConfigParser()
+    try:
+        if not path.exists():
+            return cfg
+        parser.read(path, encoding="utf-8-sig")
+        layout = parser.get("display", "layout", fallback=cfg.layout)
+        after_raw = parser.get("display", "clock_after", fallback=str(cfg.clock_after))
+        try:
+            after = int(after_raw)
+        except ValueError:
+            after = cfg.clock_after
+        if parser.has_option("display", "clock") and not parser.getboolean("display", "clock"):
+            after = 0
+        style = parser.get("display", "clock_style", fallback=cfg.clock_style)
+        fmt_raw = parser.get("display", "clock_format", fallback=str(cfg.clock_format))
+        try:
+            fmt = int(fmt_raw)
+        except ValueError:
+            fmt = cfg.clock_format
+        paused = cfg.paused_idle
+        if parser.has_option("display", "paused_idle"):
+            paused = parser.getboolean("display", "paused_idle")
+        send_time = cfg.send_time
+        if parser.has_option("time", "send_time"):
+            send_time = parser.getboolean("time", "send_time")
+        cfg = DisplaySettings(layout=layout, clock_after=after, clock_style=style,
+                              clock_format=fmt, paused_idle=paused, send_time=send_time)
+    except (OSError, ValueError, configparser.Error) as exc:
+        log.warning("Could not read display settings from %s: %s (using defaults)", path, exc)
+        return DEFAULTS
+    return cfg.normalized()
+
+
+def save_display_settings(path: Path, settings: DisplaySettings) -> None:
+    n = settings.normalized()
+    parser = configparser.ConfigParser()
+    if path.exists():
+        parser.read(path, encoding="utf-8-sig")
+    if not parser.has_section("artwork"):
+        parser.add_section("artwork")
+        if not parser.has_option("artwork", "online_lookup"):
+            parser.set("artwork", "online_lookup", "yes")
+    if not parser.has_section("time"):
+        parser.add_section("time")
+    parser.set("time", "send_time", "yes" if n.send_time else "no")
+    if not parser.has_section("display"):
+        parser.add_section("display")
+    parser.set("display", "layout", n.layout)
+    parser.set("display", "clock", "yes" if n.clock_after else "no")
+    parser.set("display", "clock_after", str(n.clock_after))
+    parser.set("display", "clock_style", n.clock_style)
+    parser.set("display", "clock_format", str(n.clock_format))
+    parser.set("display", "paused_idle", "yes" if n.paused_idle else "no")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as fh:
+        parser.write(fh)
+
+
+def config_mtime(path: Path) -> Optional[float]:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None

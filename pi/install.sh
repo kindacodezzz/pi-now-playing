@@ -46,7 +46,9 @@ fi
 log "Installing application to $APP_DIR"
 mkdir -p "$APP_DIR" "$ETC_DIR" "$UNIT_DIR"
 install -m 0644 "$SRC_DIR/now_playing.py" "$SRC_DIR/protocol.py" "$SRC_DIR/renderer.py" \
-    "$SRC_DIR/display.py" "$SRC_DIR/preview.py" "$APP_DIR/"
+    "$SRC_DIR/display.py" "$SRC_DIR/preview.py" "$SRC_DIR/progress.py" "$SRC_DIR/clock.py" \
+    "$SRC_DIR/settings.py" "$APP_DIR/"
+mkdir -p "$ROOT/var/lib/pi-now-playing"
 install -m 0755 "$SRC_DIR/usb-gadget.sh" "$APP_DIR/usb-gadget.sh"
 install -m 0644 "$SRC_DIR/pi-now-playing.service" "$UNIT_DIR/pi-now-playing.service"
 install -m 0644 "$SRC_DIR/usb-gadget-now-playing.service" "$UNIT_DIR/usb-gadget-now-playing.service"

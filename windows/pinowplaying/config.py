@@ -15,6 +15,17 @@ DEFAULT_CONFIG = """# Pi Now-Playing companion settings
 # title and artist using the iTunes Search API (Apple). The song title and
 # artist are sent to that service only in that case. Set to no to disable.
 online_lookup = yes
+
+[time]
+send_time = yes
+
+[display]
+layout = side
+clock = yes
+clock_after = 120
+clock_style = split
+clock_format = 12
+paused_idle = yes
 """
 
 

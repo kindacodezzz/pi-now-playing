@@ -65,8 +65,14 @@ class OnlineCompanionTests(unittest.TestCase):
                                                 is_current=True)]
         asyncio.run(comp.step())
         msgs = self.pi.lines()
-        self.assertEqual([m["type"] for m in msgs], ["hello", "now_playing", "artwork"])
-        self.assertIsNone(msgs[-1]["data"])
+        types = [m["type"] for m in msgs]
+        self.assertEqual(types[0], "hello")
+        self.assertIn("now_playing", types)
+        self.assertIn("artwork", types)
+        self.assertIn("settings", types)
+        self.assertIn("time", types)
+        art = next(m for m in msgs if m["type"] == "artwork")
+        self.assertIsNone(art["data"])
         self.assertEqual(calls, [])  # waits a moment for a late Windows thumbnail
         self.mono_t += 4
         t0 = time.monotonic()
@@ -76,16 +82,17 @@ class OnlineCompanionTests(unittest.TestCase):
         self.mono_t += 1
         asyncio.run(comp.step())
         msgs = self.pi.lines()
-        self.assertEqual([m["type"] for m in msgs[-2:]], ["now_playing", "artwork"])
-        self.assertEqual(msgs[-1]["key"], f"{title}|Queen")  # original key, not cleaned
-        self.assertIsNotNone(msgs[-1]["data"])
+        art_idx = max(i for i, m in enumerate(msgs) if m["type"] == "artwork" and m.get("data"))
+        self.assertEqual(msgs[art_idx - 1]["type"], "now_playing")
+        self.assertEqual(msgs[art_idx]["key"], f"{title}|Queen")  # original key, not cleaned
+        self.assertIsNotNone(msgs[art_idx]["data"])
         self.assertEqual(calls, [(title, "Queen")])
         # heartbeats afterwards do not resend artwork
         n = len(msgs)
         for _ in range(20):
             self.mono_t += 1
             asyncio.run(comp.step())
-        self.assertTrue(all(m["type"] == "now_playing" for m in self.pi.lines()[n:]))
+        self.assertTrue(all(m["type"] in ("now_playing", "time") for m in self.pi.lines()[n:]))
         svc.close()
 
     def test_windows_thumbnail_preferred(self):

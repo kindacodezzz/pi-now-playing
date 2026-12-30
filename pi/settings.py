@@ -1,0 +1,205 @@
+"""Display settings that the Windows control window can change live.
+
+Defaults live in code so an old config.ini still gets the new features.
+Settings received from the PC are saved under the state directory so the
+Pi keeps them when the PC is disconnected or after a reboot.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+from dataclasses import asdict, dataclass, replace
+from typing import Optional
+
+log = logging.getLogger("now_playing.settings")
+
+LAYOUTS = ("side", "bottom", "off")
+CLOCK_STYLES = ("split", "big")
+CLOCK_DELAYS = (30, 60, 120, 300, 600, 0)  # 0 = clock off
+
+
+def _yes(value, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text in ("1", "yes", "true", "on"):
+        return True
+    if text in ("0", "no", "false", "off"):
+        return False
+    return default
+
+
+def _choice(value, allowed, default):
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    return text if text in allowed else default
+
+
+def _int(value, default: int, lo: Optional[int] = None, hi: Optional[int] = None) -> int:
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default
+    if lo is not None and n < lo:
+        return default
+    if hi is not None and n > hi:
+        return default
+    return n
+
+
+@dataclass(frozen=True)
+class DisplaySettings:
+    layout: str = "side"  # side | bottom | off
+    progress_enabled: bool = True
+    update_seconds: int = 5
+    show_time_left: bool = True
+    clock_enabled: bool = True
+    clock_after_seconds: int = 120
+    paused_counts_as_idle: bool = True
+    clock_style: str = "split"  # split | big
+    clock_format: int = 12
+    clock_show_date: bool = True
+    clock_full_every: int = 30
+    return_full: bool = True
+    when_unsynced: str = "dashes"  # dashes | hide
+
+    def normalized(self) -> "DisplaySettings":
+        layout = _choice(self.layout, LAYOUTS, "side")
+        progress_enabled = bool(self.progress_enabled) and layout != "off"
+        if layout == "off":
+            progress_enabled = False
+        after = _int(self.clock_after_seconds, 120, 0, 24 * 3600)
+        clock_enabled = bool(self.clock_enabled) and after > 0
+        fmt = 24 if int(self.clock_format) == 24 else 12
+        unsynced = _choice(self.when_unsynced, ("dashes", "hide"), "dashes")
+        return replace(
+            self,
+            layout=layout if progress_enabled else ("off" if layout == "off" else layout),
+            progress_enabled=progress_enabled,
+            update_seconds=_int(self.update_seconds, 5, 1, 120),
+            show_time_left=bool(self.show_time_left),
+            clock_enabled=clock_enabled,
+            clock_after_seconds=after if clock_enabled else 0,
+            paused_counts_as_idle=bool(self.paused_counts_as_idle),
+            clock_style=_choice(self.clock_style, CLOCK_STYLES, "split"),
+            clock_format=fmt,
+            clock_show_date=bool(self.clock_show_date),
+            clock_full_every=_int(self.clock_full_every, 30, 1, 1000),
+            return_full=bool(self.return_full),
+            when_unsynced=unsynced,
+        )
+
+    def to_dict(self) -> dict:
+        n = self.normalized()
+        return asdict(n)
+
+    @staticmethod
+    def from_mapping(data: dict, base: Optional["DisplaySettings"] = None) -> "DisplaySettings":
+        cur = (base or DisplaySettings()).normalized()
+        if not isinstance(data, dict):
+            return cur
+        layout = data.get("layout", data.get("progress_layout", cur.layout))
+        clock_flag = data.get("clock", data.get("clock_enabled", cur.clock_enabled))
+        after = data.get("clock_after", data.get("clock_after_seconds", data.get("after_seconds",
+                                                                                cur.clock_after_seconds)))
+        style = data.get("clock_style", cur.clock_style)
+        fmt = data.get("clock_format", data.get("format", cur.clock_format))
+        paused = data.get("paused_idle", data.get("paused_counts_as_idle", cur.paused_counts_as_idle))
+        enabled_progress = data.get("progress_enabled", cur.progress_enabled)
+        if str(layout).strip().lower() == "off":
+            enabled_progress = False
+        clock_enabled = _yes(clock_flag, cur.clock_enabled)
+        after_i = _int(after, cur.clock_after_seconds, 0, 24 * 3600)
+        if after_i == 0:
+            clock_enabled = False
+        return DisplaySettings(
+            layout=_choice(layout, LAYOUTS, cur.layout),
+            progress_enabled=_yes(enabled_progress, cur.progress_enabled),
+            update_seconds=_int(data.get("update_seconds", cur.update_seconds), cur.update_seconds, 1, 120),
+            show_time_left=_yes(data.get("show_time_left", cur.show_time_left), cur.show_time_left),
+            clock_enabled=clock_enabled,
+            clock_after_seconds=after_i,
+            paused_counts_as_idle=_yes(paused, cur.paused_counts_as_idle),
+            clock_style=_choice(style, CLOCK_STYLES, cur.clock_style),
+            clock_format=24 if str(fmt).strip() in ("24", "24h") else 12,
+            clock_show_date=_yes(data.get("clock_show_date", data.get("show_date", cur.clock_show_date)),
+                                 cur.clock_show_date),
+            clock_full_every=_int(data.get("clock_full_every", data.get("full_every", cur.clock_full_every)),
+                                  cur.clock_full_every, 1, 1000),
+            return_full=_yes(data.get("return_full", cur.return_full), cur.return_full),
+            when_unsynced=_choice(data.get("when_unsynced", cur.when_unsynced), ("dashes", "hide"),
+                                  cur.when_unsynced),
+        ).normalized()
+
+
+def from_config(cfg) -> DisplaySettings:
+    def get(section, key, fallback=""):
+        try:
+            return cfg.get(section, key)
+        except Exception:
+            return fallback
+
+    layout = get("progress", "layout", "side") or "side"
+    progress_on = _yes(get("progress", "enabled", "yes"), True)
+    if not progress_on:
+        layout = "off"
+    clock_on = _yes(get("clock", "enabled", "yes"), True)
+    after = _int(get("clock", "after_seconds", "120"), 120, 0, 24 * 3600)
+    if not clock_on:
+        after = 0
+    fmt_raw = str(get("clock", "format", "12")).strip()
+    return DisplaySettings(
+        layout=layout,
+        progress_enabled=progress_on,
+        update_seconds=_int(get("progress", "update_seconds", "5"), 5, 1, 120),
+        show_time_left=_yes(get("progress", "show_time_left", "yes"), True),
+        clock_enabled=clock_on and after > 0,
+        clock_after_seconds=after,
+        paused_counts_as_idle=_yes(get("clock", "paused_counts_as_idle", "yes"), True),
+        clock_style=get("clock", "style", "split") or "split",
+        clock_format=24 if fmt_raw in ("24", "24h") else 12,
+        clock_show_date=_yes(get("clock", "show_date", "yes"), True),
+        clock_full_every=_int(get("clock", "full_every", "30"), 30, 1, 1000),
+        return_full=_yes(get("clock", "return_full", "yes"), True),
+        when_unsynced=get("clock", "when_unsynced", "dashes") or "dashes",
+    ).normalized()
+
+
+class SettingsStore:
+    def __init__(self, state_dir: str, defaults: DisplaySettings):
+        self.state_dir = state_dir
+        self.path = os.path.join(state_dir, "settings.json")
+        self.settings = defaults.normalized()
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            return
+        self.settings = DisplaySettings.from_mapping(data, self.settings)
+        log.info("loaded saved display settings from %s", self.path)
+
+    def save(self) -> None:
+        try:
+            os.makedirs(self.state_dir, exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(self.settings.to_dict(), fh, indent=2, sort_keys=True)
+                fh.write("\n")
+            os.replace(tmp, self.path)
+        except OSError as exc:
+            log.warning("could not save display settings: %s", exc)
+
+    def apply_message(self, data: dict) -> DisplaySettings:
+        self.settings = DisplaySettings.from_mapping(data, self.settings)
+        self.save()
+        log.info("display settings updated: layout=%s clock=%s after=%s style=%s format=%s",
+                 self.settings.layout, self.settings.clock_enabled, self.settings.clock_after_seconds,
+                 self.settings.clock_style, self.settings.clock_format)
+        return self.settings

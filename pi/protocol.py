@@ -13,6 +13,9 @@ Implements INTERFACE.md:
   "data":"<base64 PNG>" | null}. key is title + "|" + artist of the matching
   now_playing message. The Pi keeps the last artwork whose key matches the
   current track. Artwork is resent by the PC after each hello handshake.
+* Optional time messages: {"type":"time","v":1,"unix":...,"utc_offset":-360,"tz":"..."}.
+  Older software ignores unknown types.
+* Optional settings messages change the progress layout and idle clock.
 """
 from __future__ import annotations
 
@@ -174,11 +177,39 @@ class Hello:
 
 
 @dataclass
+class TimeSync:
+    unix: Optional[int] = None
+    utc_offset: Optional[int] = None
+    tz: str = ""
+
+    @staticmethod
+    def from_message(msg: dict) -> "TimeSync":
+        unix = msg.get("unix")
+        offset = msg.get("utc_offset")
+        try:
+            unix_i = int(unix) if unix is not None and not isinstance(unix, bool) else None
+        except (TypeError, ValueError):
+            unix_i = None
+        try:
+            offset_i = int(offset) if offset is not None and not isinstance(offset, bool) else None
+        except (TypeError, ValueError):
+            offset_i = None
+        tz = msg.get("tz")
+        tz = tz.strip() if isinstance(tz, str) else ""
+        return TimeSync(unix=unix_i, utc_offset=offset_i, tz=tz)
+
+
+@dataclass
+class SettingsMsg:
+    data: dict
+
+
+@dataclass
 class Ignored:
     reason: str
 
 
-Event = Union[Hello, NowPlaying, Artwork, Ignored]
+Event = Union[Hello, NowPlaying, Artwork, TimeSync, SettingsMsg, Ignored]
 
 
 def parse_line(line: bytes) -> Event:
@@ -198,6 +229,10 @@ def parse_line(line: bytes) -> Event:
         if art.error and not art.key:
             return Ignored(art.error)
         return art
+    if mtype == "time":
+        return TimeSync.from_message(msg)
+    if mtype == "settings":
+        return SettingsMsg(data=msg)
     return Ignored("unknown type %r" % (mtype,))
 
 
@@ -221,6 +256,10 @@ class Session:
         self.artwork_image: Optional[object] = None
         self.artwork_known = False
         self.last_ignored: Optional[str] = None
+        self.now_playing_rx: Optional[float] = None
+        self.last_time: Optional[TimeSync] = None
+        self.last_settings: Optional[dict] = None
+        self.seeked = False
 
     def on_line(self, line: bytes, now: float) -> Optional[bytes]:
         """Process one line. Returns bytes to send back, if any."""
@@ -232,6 +271,7 @@ class Session:
         if not self.connected:
             # New connection: forget anything from the previous one.
             self.now_playing = None
+            self.now_playing_rx = None
             self._forget_artwork()
         self.connected = True
         if isinstance(ev, Hello):
@@ -239,8 +279,15 @@ class Session:
         if isinstance(ev, Artwork):
             self._on_artwork(ev)
             return None
+        if isinstance(ev, TimeSync):
+            self.last_time = ev
+            return None
+        if isinstance(ev, SettingsMsg):
+            self.last_settings = ev.data
+            return None
         assert isinstance(ev, NowPlaying)
         self.now_playing = ev
+        self.now_playing_rx = now
         # Artwork is only displayed when its key matches the current track,
         # so artwork belonging to another track is never shown.
         return None
@@ -282,6 +329,7 @@ class Session:
         if self.connected and self.last_rx is not None and now - self.last_rx >= self.timeout:
             self.connected = False
             self.now_playing = None
+            self.now_playing_rx = None
             self._forget_artwork()
             return True
         return False
@@ -302,6 +350,9 @@ class Session:
             source=np.source,
             artwork=self.current_artwork(),
             key=np.key,
+            position=np.position,
+            duration=np.duration,
+            status=np.status,
         )
 
 
@@ -315,6 +366,19 @@ class ScreenState:
     linked: bool = False  # waiting, but the PC has said hello
     artwork: Optional[object] = None  # PIL image matching this track, or None
     key: str = ""
+    position: Optional[int] = None
+    duration: Optional[int] = None
+    status: str = ""
+    layout: str = "side"
+    show_progress: bool = False
+    show_time_left: bool = True
+    clock_hhmm: str = ""
+    clock_ampm: str = ""
+    clock_day: str = ""
+    clock_date: str = ""
+    clock_long_date: str = ""
+    clock_style: str = "split"
+    clock_show_date: bool = True
 
     def with_position(self, position: Optional[int]) -> "ScreenState":
         return replace(self, position=position)

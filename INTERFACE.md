@@ -20,10 +20,36 @@ One JSON object per line, UTF-8, newline-terminated.
 - `album` may be an empty string
 - `source` is a human-readable app name, e.g. `YouTube`, `Amazon Music`
 - Send immediately on any change of title, artist, album, source, or status, and a heartbeat every 15 seconds while connected.
+- Also send immediately when the position jumps by more than 3 seconds (a seek), so the Pi bar can snap without waiting for the next heartbeat.
+
+## Optional messages (PC -> Pi)
+
+Unknown types are ignored, so mixed old and new versions keep working.
+
+Time, sent after the handshake and with each heartbeat:
+
+```json
+{"type":"time","v":1,"unix":1798522860,"utc_offset":-360,"tz":"Central Standard Time"}
+```
+
+- `unix` is UTC seconds. `utc_offset` is minutes east of UTC, so daylight saving is included.
+
+Display settings, sent after the handshake and whenever the Windows control window changes them:
+
+```json
+{"type":"settings","v":1,"layout":"side","clock":"on","clock_after":120,"clock_style":"split","clock_format":12,"paused_idle":true}
+```
+
+- `layout`: `side` (bar under the artist), `bottom` (full-width bar), or `off` (original layout)
+- `clock_after`: seconds before the idle clock, or `0` to turn the clock off
+- `clock_style`: `split` or `big`
+- `clock_format`: `12` or `24`
 
 ## Pi behavior
 - Redraw only when the displayed content meaningfully changes. Do not redraw every second; e-paper refreshes are slow. Prefer partial refresh where supported.
+- While a song with a known duration is playing, the default layout updates the time-left bar about every 5 seconds on panels that support partial refresh. Panels without partial refresh update the bar much less often so they do not flash every few seconds.
 - If no message arrives for 45 seconds, show a disconnected/waiting screen.
+- After 2 minutes stopped, paused, or disconnected, show the clock unless the clock is turned off.
 
 ## Folders
 - Windows app: `windows/`
@@ -31,7 +57,7 @@ One JSON object per line, UTF-8, newline-terminated.
 - Setup guide: `SETUP.md`
 
 ## Display
-The screen shows the album cover, song title, and artist. Progress, source, and other extras are sent in the protocol but are not drawn.
+The screen shows the album cover, song title, artist, and, when duration is known, a progress bar with the time left. After idle time it can show a clock. Source and album are sent in the protocol but are not drawn.
 
 ### Artwork (PC -> Pi)
 Sent once whenever the artwork changes, right after the matching `now_playing` message:
