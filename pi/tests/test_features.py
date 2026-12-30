@@ -181,6 +181,65 @@ class AppIdleClockTests(unittest.TestCase):
             app.update_display(3.4)
             self.assertEqual(app.last_kind, "song")
 
+    def test_bar_ticks_only_when_picture_changes_and_track_change_is_full(self):
+        import now_playing
+        from display import Panel
+        with tempfile.TemporaryDirectory() as d:
+            cfg_path = os.path.join(d, "config.ini")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write("[display]\ndriver = sim\nsim_dir = %s\nstate_dir = %s\n"
+                         "[timing]\nartwork_wait_seconds = 0\n"
+                         "[progress]\nupdate_seconds = 1\n" % (d, d))
+            cfg = now_playing.load_config(cfg_path)
+            panel = Panel("sim", sim_dir=d, sim_size=(250, 122))
+            app = now_playing.App(cfg, panel)
+            app.session.on_line(
+                b'{"type":"now_playing","title":"Song","artist":"A","status":"playing","position":0,"duration":200}',
+                0)
+            app.session.on_line(b'{"type":"artwork","key":"Song|A","data":null}', 0)
+            app.update_display(0.1)
+            first = panel.impl.count
+            # Same second: no new refresh.
+            app.update_display(0.4)
+            self.assertEqual(panel.impl.count, first)
+            # One second later the time text changes, so one partial refresh.
+            app.update_display(1.2)
+            self.assertEqual(panel.impl.count, first + 1)
+            self.assertEqual(panel.impl.refreshes[-1], "partial")
+            weight_before = panel.partial_weight
+            self.assertGreater(weight_before, 0)
+            self.assertLess(weight_before, 1)
+            # Pause freezes; same picture is not refreshed again.
+            app.session.on_line(
+                b'{"type":"now_playing","title":"Song","artist":"A","status":"paused","position":1,"duration":200}',
+                1.3)
+            app.update_display(1.4)
+            paused_count = panel.impl.count
+            app.update_display(3.0)
+            self.assertEqual(panel.impl.count, paused_count)
+            # A new song is a full refresh and resets the ghosting counters.
+            app.session.on_line(
+                b'{"type":"now_playing","title":"Next","artist":"B","status":"playing","position":0,"duration":180}',
+                3.1)
+            app.session.on_line(b'{"type":"artwork","key":"Next|B","data":null}', 3.1)
+            app.update_display(3.2)
+            self.assertEqual(panel.impl.refreshes[-1], "full")
+            self.assertEqual(panel.partial_weight, 0)
+            self.assertEqual(panel.partials, 0)
+            # Many bar-only partials must not force a count-based full refresh.
+            panel.partial_weight = 1000
+            panel.partials = 1000
+            app.session.on_line(
+                b'{"type":"now_playing","title":"Next","artist":"B","status":"playing","position":20,"duration":180}',
+                4.0)
+            app.update_display(4.3)
+            self.assertEqual(panel.impl.refreshes[-1], "partial")
+
+    def test_old_five_second_default_becomes_one(self):
+        cfg = configparser.ConfigParser()
+        cfg.read_dict({"progress": {"update_seconds": "5"}})
+        self.assertEqual(from_config(cfg).update_seconds, 1)
+
     def test_settings_message_changes_layout(self):
         import now_playing
         from display import Panel
@@ -206,18 +265,20 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(s.clock_after_seconds, 120)
         self.assertEqual(s.clock_style, "split")
         self.assertEqual(s.clock_format, 12)
+        self.assertEqual(s.update_seconds, 1)
 
     def test_persist_and_message(self):
         with tempfile.TemporaryDirectory() as d:
             store = SettingsStore(d, DisplaySettings())
             store.apply_message({"layout": "bottom", "clock_after": 30, "clock_style": "big",
-                                 "clock_format": 24, "paused_idle": False})
+                                 "clock_format": 24, "paused_idle": False, "update_seconds": 15})
             again = SettingsStore(d, DisplaySettings())
             self.assertEqual(again.settings.layout, "bottom")
             self.assertEqual(again.settings.clock_after_seconds, 30)
             self.assertEqual(again.settings.clock_style, "big")
             self.assertEqual(again.settings.clock_format, 24)
             self.assertFalse(again.settings.paused_counts_as_idle)
+            self.assertEqual(again.settings.update_seconds, 15)
 
     def test_clock_off(self):
         s = DisplaySettings.from_mapping({"clock": "off", "clock_after": 0})

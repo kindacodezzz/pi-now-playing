@@ -12,6 +12,7 @@ log = logging.getLogger("pinowplaying.settings")
 LAYOUTS = ("side", "bottom", "off")
 CLOCK_STYLES = ("split", "big")
 CLOCK_DELAYS = (30, 60, 120, 300, 600, 0)
+BAR_INTERVALS = (1, 5, 15)
 
 LAYOUT_LABELS = (
     ("side", "Bar under the artist"),
@@ -33,6 +34,11 @@ DELAY_LABELS = (
 FORMAT_LABELS = (
     (12, "12-hour"),
     (24, "24-hour"),
+)
+BAR_LABELS = (
+    (1, "Every 1 second"),
+    (5, "Every 5 seconds"),
+    (15, "Every 15 seconds"),
 )
 
 
@@ -57,15 +63,17 @@ class DisplaySettings:
     clock_format: int = 12
     paused_idle: bool = True
     send_time: bool = True
+    update_seconds: int = 1
 
     def normalized(self) -> "DisplaySettings":
         layout = self.layout if self.layout in LAYOUTS else "side"
         after = self.clock_after if self.clock_after in CLOCK_DELAYS else 120
         style = self.clock_style if self.clock_style in CLOCK_STYLES else "split"
         fmt = 24 if int(self.clock_format) == 24 else 12
+        interval = self.update_seconds if self.update_seconds in BAR_INTERVALS else 1
         return replace(self, layout=layout, clock_after=after, clock_style=style,
                        clock_format=fmt, paused_idle=bool(self.paused_idle),
-                       send_time=bool(self.send_time))
+                       send_time=bool(self.send_time), update_seconds=interval)
 
     def to_message(self) -> dict:
         n = self.normalized()
@@ -78,6 +86,7 @@ class DisplaySettings:
             "clock_style": n.clock_style,
             "clock_format": n.clock_format,
             "paused_idle": n.paused_idle,
+            "update_seconds": n.update_seconds,
         }
 
 
@@ -111,8 +120,15 @@ def load_display_settings(path: Path) -> DisplaySettings:
         send_time = cfg.send_time
         if parser.has_option("time", "send_time"):
             send_time = parser.getboolean("time", "send_time")
+        interval = cfg.update_seconds
+        if parser.has_option("display", "update_seconds"):
+            try:
+                interval = int(parser.get("display", "update_seconds"))
+            except ValueError:
+                interval = cfg.update_seconds
         cfg = DisplaySettings(layout=layout, clock_after=after, clock_style=style,
-                              clock_format=fmt, paused_idle=paused, send_time=send_time)
+                              clock_format=fmt, paused_idle=paused, send_time=send_time,
+                              update_seconds=interval)
     except (OSError, ValueError, configparser.Error) as exc:
         log.warning("Could not read display settings from %s: %s (using defaults)", path, exc)
         return DEFAULTS
@@ -139,6 +155,7 @@ def save_display_settings(path: Path, settings: DisplaySettings) -> None:
     parser.set("display", "clock_style", n.clock_style)
     parser.set("display", "clock_format", str(n.clock_format))
     parser.set("display", "paused_idle", "yes" if n.paused_idle else "no")
+    parser.set("display", "update_seconds", str(n.update_seconds))
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as fh:
         parser.write(fh)

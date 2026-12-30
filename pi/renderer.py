@@ -469,6 +469,40 @@ def _draw_bottom_progress(img: Image.Image, state: ScreenState, margin: int) -> 
             d.rectangle([bx0 + 1, by0 + 1, bx0 + fw, by1 - 1], fill=BLACK)
 
 
+def progress_region(state: ScreenState, width: int = 250, height: int = 122,
+                   placeholder: bool = True) -> Optional[Tuple[int, int, int, int]]:
+    """Landscape box that can change on a bar tick: the bar and its time text."""
+    layout = state.layout if state.layout in ("side", "bottom", "off") else "side"
+    if not (state.show_progress and show_progress(state.duration, layout)):
+        return None
+    scale = height / 122.0
+    margin = max(3, round(4 * scale))
+    if layout == "bottom":
+        top = height - margin - max(18, round(22 * scale))
+        return (0, max(0, top), width, height)
+    top = height - margin - max(20, round(24 * scale))
+    return (0, max(0, top), width, height)
+
+
+def only_region_changed(old: bytes, new: bytes, width: int, height: int,
+                        box: Optional[Tuple[int, int, int, int]]) -> bool:
+    """True if the two RGB frames differ only inside box."""
+    if box is None or len(old) != len(new) or len(new) != width * height * 3:
+        return False
+    x0, y0, x1, y1 = box
+    stride = width * 3
+    for y in range(height):
+        row = y * stride
+        if y0 <= y < y1:
+            if old[row:row + x0 * 3] != new[row:row + x0 * 3]:
+                return False
+            if old[row + x1 * 3:row + stride] != new[row + x1 * 3:row + stride]:
+                return False
+        elif old[row:row + stride] != new[row:row + stride]:
+            return False
+    return old != new
+
+
 def render(state: ScreenState, width: int = 250, height: int = 122, palette: str = "mono",
            placeholder: bool = True) -> Image.Image:
     """Render a ScreenState to an RGB image of the given landscape size.

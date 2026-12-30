@@ -70,8 +70,8 @@ Menu (under All apps). The shortcut opens a small control window. Opening it
 again brings the same window forward.
 
 The large button turns the companion **ON** or **OFF**. The window also sets the
-now-playing layout, clock delay, clock style, 12/24-hour format, and whether a
-paused song counts toward the clock. Those choices apply to the Pi live and are
+now-playing layout, bar update interval, clock delay, clock style, 12/24-hour
+format, and whether a paused song counts toward the clock. Those choices apply to the Pi live and are
 saved on both sides.
 
 The shortcut has a blue power-button icon. Existing pinned shortcuts keep

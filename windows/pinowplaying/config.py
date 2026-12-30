@@ -26,6 +26,7 @@ clock_after = 120
 clock_style = split
 clock_format = 12
 paused_idle = yes
+update_seconds = 1
 """
 
 
