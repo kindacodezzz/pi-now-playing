@@ -77,7 +77,8 @@ The album cover is dithered with Floyd–Steinberg: black/white on monochrome pa
 - `display.driver`, `display.rotate`.
 - `display.full_refresh_every` — a full refresh after this many partial refreshes, to clear ghosting (default 60). An older config that still says 10 is treated as 60.
 - `progress.layout` — `side` (default), `bottom`, or `off`.
-- `progress.update_seconds` — bar cadence on partial-refresh panels (default 5).
+- `progress.update_seconds` — bar cadence on partial-refresh panels: 1 (default), 5, or 15. The panel refreshes only when the bar or time text changes. An older config that still says 5 is treated as 1.
+- While a song is playing, a full refresh happens only on a track change, or after 15 minutes on the same track. Bar ticks do not trigger count-based full refreshes. The V4 driver partial-refreshes the whole frame; it does not offer a clean windowed update.
 - `clock.after_seconds` — idle delay before the clock (default 120). `clock.style` is `split` or `big`. `clock.format` is 12 or 24.
 - `display.state_dir` — saved clock offset and Windows display settings (default `/var/lib/pi-now-playing`).
 - `display.placeholder_when_no_artwork` — `yes` shows a music-note placeholder in the cover area; `no` gives the full width to the title and artist.
@@ -97,7 +98,7 @@ Implements `INTERFACE.md`:
 - if nothing arrives for 45 seconds, the waiting screen is shown;
 - `status: stopped` shows a "Nothing playing" screen. After the idle delay the clock replaces waiting, stopped, and (by default) paused screens;
 - missing or odd duration hides the bar. The display does not label a track LIVE just because duration is absent;
-- the screen is redrawn only when the rendered image changes. Partial refresh is used where the driver supports it, with a periodic full refresh.
+- the screen is redrawn only when the rendered image changes. Partial refresh is used where the driver supports it. During a song, a full refresh happens on a track change or after 15 minutes on that track. Other screens keep the count and time limits.
 
 ## Service and logs
 

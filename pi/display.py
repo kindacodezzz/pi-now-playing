@@ -204,6 +204,7 @@ class Panel:
         self.rotate = 180 if int(rotate) == 180 else 0
         self.full_every = max(1, int(full_every))
         self.partials = 0
+        self.partial_weight = 0.0
         self.asleep = True
         if self.name == "sim":
             self.impl = SimulatedEPD(out_dir=sim_dir or "/tmp/pi-now-playing-sim")
@@ -216,16 +217,27 @@ class Panel:
             self.palette = self.impl.palette
             self.supports_partial = DRIVERS[self.name]["partial"] is not None
 
-    def show(self, image: Image.Image, force_full: bool = False) -> str:
+    def show(self, image: Image.Image, force_full: bool = False, bar_only: bool = False,
+             allow_count_full: bool = True) -> str:
         if self.rotate:
             image = image.rotate(180)
-        full = force_full or self.asleep or not self.supports_partial or self.partials >= self.full_every
+        # During a song, count-based full refreshes are disabled. Bar ticks
+        # must not flash the panel. Other screens still use the count limit.
+        weight = 0.1 if bar_only else 1.0
+        full = (force_full or self.asleep or not self.supports_partial
+                or (allow_count_full and self.partial_weight >= self.full_every))
         if self.name == "sim":
             kind = "full" if full else "partial"
             self.impl.show(image, full)
         else:
+            # V4 displayPartial stays in partial mode; it does not call init().
             kind = self.impl.show(image, full)
-        self.partials = 0 if kind == "full" else self.partials + 1
+        if kind == "full":
+            self.partials = 0
+            self.partial_weight = 0.0
+        else:
+            self.partials += 1
+            self.partial_weight += weight
         self.asleep = False
         return kind
 

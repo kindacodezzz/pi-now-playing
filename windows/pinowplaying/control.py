@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import toggle
 from .settings import (
-    DELAY_LABELS, FORMAT_LABELS, LAYOUT_LABELS, STYLE_LABELS,
+    BAR_LABELS, DELAY_LABELS, FORMAT_LABELS, LAYOUT_LABELS, STYLE_LABELS,
     DisplaySettings, load_display_settings, save_display_settings,
 )
 
@@ -29,6 +29,7 @@ IDC_STYLE = 203
 IDC_FORMAT = 204
 IDC_PAUSED = 205
 IDC_HINT = 206
+IDC_BAR = 207
 
 WM_DESTROY = 0x0002
 WM_CLOSE = 0x0010
@@ -281,6 +282,7 @@ def _run_win32(base: Path) -> int:
         delay = DELAY_LABELS[max(0, combo_sel(IDC_DELAY))][0]
         style = STYLE_LABELS[max(0, combo_sel(IDC_STYLE))][0]
         fmt = FORMAT_LABELS[max(0, combo_sel(IDC_FORMAT))][0]
+        bar = BAR_LABELS[max(0, combo_sel(IDC_BAR))][0]
         paused_hwnd = user32.GetDlgItem(state["hwnd"], IDC_PAUSED)
         paused = False
         if paused_hwnd:
@@ -288,7 +290,7 @@ def _run_win32(base: Path) -> int:
         prev = load_display_settings(base / "config.ini")
         return DisplaySettings(
             layout=layout, clock_after=delay, clock_style=style, clock_format=fmt,
-            paused_idle=paused, send_time=prev.send_time,
+            paused_idle=paused, send_time=prev.send_time, update_seconds=bar,
         ).normalized()
 
     def apply_settings() -> None:
@@ -342,20 +344,24 @@ def _run_win32(base: Path) -> int:
         add_control("STATIC", "Now-playing layout", SS_LEFT, 16, 96, 340, 18, 0)
         layout = add_control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP | WS_BORDER,
                              16, 116, 340, 160, IDC_LAYOUT)
-        add_control("STATIC", "Clock after", SS_LEFT, 16, 150, 340, 18, 0)
+        add_control("STATIC", "Bar update interval", SS_LEFT, 16, 150, 340, 18, 0)
+        bar = add_control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP | WS_BORDER,
+                          16, 170, 340, 120, IDC_BAR)
+        add_control("STATIC", "Clock after", SS_LEFT, 16, 204, 340, 18, 0)
         delay = add_control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP | WS_BORDER,
-                            16, 170, 340, 180, IDC_DELAY)
-        add_control("STATIC", "Clock style", SS_LEFT, 16, 204, 340, 18, 0)
+                            16, 224, 340, 180, IDC_DELAY)
+        add_control("STATIC", "Clock style", SS_LEFT, 16, 258, 340, 18, 0)
         style = add_control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP | WS_BORDER,
-                            16, 224, 340, 120, IDC_STYLE)
-        add_control("STATIC", "Clock format", SS_LEFT, 16, 258, 340, 18, 0)
+                            16, 278, 340, 120, IDC_STYLE)
+        add_control("STATIC", "Clock format", SS_LEFT, 16, 312, 340, 18, 0)
         fmt = add_control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP | WS_BORDER,
-                          16, 278, 340, 100, IDC_FORMAT)
+                          16, 332, 340, 100, IDC_FORMAT)
         paused = add_control("BUTTON", "A paused song counts toward the clock",
-                             BS_AUTOCHECKBOX | WS_TABSTOP, 16, 316, 340, 22, IDC_PAUSED)
+                             BS_AUTOCHECKBOX | WS_TABSTOP, 16, 370, 340, 22, IDC_PAUSED)
         add_control("STATIC", "Changes apply live. No SSH or reinstall needed.",
-                    SS_LEFT, 16, 348, 340, 36, IDC_HINT)
+                    SS_LEFT, 16, 402, 340, 36, IDC_HINT)
         fill_combo(layout, LAYOUT_LABELS, settings.layout)
+        fill_combo(bar, BAR_LABELS, settings.update_seconds)
         fill_combo(delay, DELAY_LABELS, settings.clock_after)
         fill_combo(style, STYLE_LABELS, settings.clock_style)
         fill_combo(fmt, FORMAT_LABELS, settings.clock_format)
@@ -373,7 +379,7 @@ def _run_win32(base: Path) -> int:
                 if ctrl == IDC_POWER and note == BN_CLICKED:
                     on_power()
                     return 0
-                if ctrl in (IDC_LAYOUT, IDC_DELAY, IDC_STYLE, IDC_FORMAT) and note == CBN_SELCHANGE:
+                if ctrl in (IDC_LAYOUT, IDC_BAR, IDC_DELAY, IDC_STYLE, IDC_FORMAT) and note == CBN_SELCHANGE:
                     apply_settings()
                     return 0
                 if ctrl == IDC_PAUSED and note == BN_CLICKED:
@@ -410,7 +416,7 @@ def _run_win32(base: Path) -> int:
     hwnd = user32.CreateWindowExW(
         0, WINDOW_CLASS, WINDOW_TITLE,
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
-        CW_USEDEFAULT, CW_USEDEFAULT, 390, 440,
+        CW_USEDEFAULT, CW_USEDEFAULT, 390, 500,
         None, None, hinst, None,
     )
     if not hwnd:

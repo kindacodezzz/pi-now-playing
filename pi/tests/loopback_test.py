@@ -25,7 +25,7 @@ def main():
     with open(cfg, "w") as f:
         f.write("[display]\ndriver = sim\nsim_dir = %s\nstate_dir = %s\n"
                 "[timing]\ndisconnect_seconds = 6\nartwork_wait_seconds = 1.0\n"
-                "[progress]\nupdate_seconds = 30\n"
+                "[progress]\nupdate_seconds = 15\n"
                 "[clock]\nafter_seconds = 120\n" % (sim, sim))
     proc = subprocess.Popen([sys.executable, os.path.join(HERE, "now_playing.py"), "--config", cfg, "--port", slave_name],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

@@ -23,7 +23,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from protocol import DISCONNECT_TIMEOUT, LineAssembler, Session  # noqa: E402
-from renderer import render  # noqa: E402
+from renderer import only_region_changed, progress_region, render  # noqa: E402
 from progress import estimate_position, is_seek, show_progress  # noqa: E402
 from clock import Clock, format_clock  # noqa: E402
 from settings import SettingsStore, from_config as settings_from_config  # noqa: E402
@@ -56,7 +56,7 @@ DEFAULTS = {
     "progress": {
         "enabled": "yes",
         "layout": "side",
-        "update_seconds": "5",
+        "update_seconds": "1",
         "show_time_left": "yes",
     },
     "refresh": {
@@ -236,6 +236,8 @@ class App:
         self.clock_partials = 0
         self.force_redraw = False
         self._seen_np_rx: Optional[float] = None
+        self.last_track_key: Optional[str] = None
+        self.last_layout: Optional[str] = None
 
     def handle_bytes(self, data: bytes, now: float, port: Optional[SerialPort]) -> None:
         for line in self.lines.feed(data):
@@ -376,34 +378,54 @@ class App:
         img = render(state, w, h, palette=self.panel.palette, placeholder=self.placeholder)
         data = img.tobytes()
         switched = self.last_kind is not None and kind != self.last_kind
+        track_changed = (kind == "song" and self.last_track_key is not None
+                         and state.key and state.key != self.last_track_key)
         force_full = False
         if switched:
             if kind == "song" and self.last_kind == "clock" and not self.store.settings.return_full:
                 force_full = False
             else:
                 force_full = True
+        if track_changed:
+            # New song: clean the panel and reset ghosting counters. Pause,
+            # resume, and seek keep the same track key and stay partial.
+            force_full = True
         if self.last_full_mono is not None and self.full_minutes > 0:
             if now - self.last_full_mono >= self.full_minutes * 60:
+                # Songs: safety clean refresh after 15 min on the same track.
+                # Other screens keep the same time cap.
                 force_full = True
         if kind == "clock" and self.clock_partials >= self.store.settings.clock_full_every:
             force_full = True
 
-        if data != self.last_image_bytes or self.force_redraw or force_full:
-            if data != self.last_image_bytes or force_full or switched:
-                kind_refresh = self.panel.show(img, force_full=force_full)
-                self.last_image_bytes = data
-                self.refresh_count += 1
-                if kind_refresh == "full":
-                    self.last_full_mono = now
-                    self.clock_partials = 0
-                elif kind == "clock":
-                    self.clock_partials += 1
-                log.info("display refreshed (%s): mode=%s title=%r artist=%r artwork=%s",
-                         kind_refresh, state.mode, state.title, state.artist, state.artwork is not None)
+        bar_only = False
+        if (kind == "song" and self.last_image_bytes is not None and not force_full
+                and self.last_kind == "song"):
+            box = progress_region(state, w, h, self.placeholder)
+            bar_only = only_region_changed(self.last_image_bytes, data, w, h, box)
+
+        if data != self.last_image_bytes or force_full:
+            kind_refresh = self.panel.show(
+                img, force_full=force_full, bar_only=bar_only,
+                allow_count_full=(kind != "song"))
+            self.last_image_bytes = data
+            self.refresh_count += 1
+            if kind_refresh == "full":
+                self.last_full_mono = now
+                self.clock_partials = 0
+            elif kind == "clock":
+                self.clock_partials += 1
+            log.log(logging.DEBUG if bar_only else logging.INFO,
+                    "display refreshed (%s%s): mode=%s title=%r artist=%r artwork=%s",
+                    kind_refresh, ", bar" if bar_only else "",
+                    state.mode, state.title, state.artist, state.artwork is not None)
             self.force_redraw = False
             self.last_kind = kind
         else:
+            self.force_redraw = False
             self.last_kind = kind
+        if kind == "song" and state.key:
+            self.last_track_key = state.key
         self._maybe_sleep(kind)
 
     def _maybe_sleep(self, kind: str) -> None:
@@ -484,6 +506,16 @@ def run(cfg: configparser.ConfigParser, driver_override: Optional[str] = None,
             else:
                 time.sleep(0.2)
             app.update_display(time.monotonic())
+            # A panel refresh can take a few hundred milliseconds. Drain any
+            # serial bytes that arrived meanwhile so the reader does not lag.
+            if port.fd is not None:
+                extra = port.read()
+                if extra:
+                    app.handle_bytes(extra, time.monotonic(), port)
+                elif extra is None:
+                    port.close()
+                    app.lines = LineAssembler()
+                    next_open_attempt = time.monotonic() + 1.0
             if max_seconds is not None and time.monotonic() - start > max_seconds:
                 break
     finally:

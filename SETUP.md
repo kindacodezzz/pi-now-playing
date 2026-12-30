@@ -382,7 +382,7 @@ Play a song. The screen should change from **Waiting for PC** to the cover, titl
 
 - **Starting:** the Windows app starts hidden when you log in, unless you switched it off. The Pi starts its display when it powers up. Plug the Pi in and play something.
 - **What the screen shows:**
-  - Album cover on the left, song title and artist on the right, and a time-left bar when the duration is known. The bar freezes while paused.
+  - Album cover on the left, song title and artist on the right, and a time-left bar when the duration is known. The bar freezes while paused. By default it may update once a second, and only when the picture actually changes. A new song does a full refresh.
   - **Nothing playing** when playback is stopped or nothing is open.
   - **Waiting for PC** when the PC app is not connected. If nothing arrives from the PC for 45 seconds, the Pi goes back to this screen.
   - After **2 minutes** stopped, paused, or disconnected, a clock appears. Playing a song returns to the cover promptly.
@@ -417,6 +417,7 @@ Double-click **Pi Now-Playing On-Off**. A small control window opens. Opening th
 The large button turns the companion **ON** or **OFF**. The same window also sets:
 
 - now-playing layout: bar under the artist, full-width bottom bar, or the original layout with no bar
+- bar update interval: every 1 second (default), 5 seconds, or 15 seconds
 - how long to wait before the clock: 30 seconds, 1, 2, 5, or 10 minutes, or Off
 - clock style: time and date side by side, or a big centered time
 - 12-hour or 24-hour time
@@ -569,8 +570,8 @@ The app reads its settings only when it starts, so restart the app after changin
 | `[timing] disconnect_seconds` | `45` | Seconds without a message from the PC before showing **Waiting for PC**. |
 | `[timing] artwork_wait_seconds` | `1.5` | How long to wait for the cover after a song change. |
 | `[progress] layout` | `side` | `side` bar under the artist, `bottom` full-width bar, or `off` for the original layout. |
-| `[progress] update_seconds` | `5` | How often the bar may redraw while playing, on panels with partial refresh. |
-| `[refresh] full_refresh_minutes` | `15` | Full refresh after this many minutes of partial-only updating. |
+| `[progress] update_seconds` | `1` | How often the bar may update while playing: `1`, `5`, or `15`. The panel refreshes only when the bar or time text changes. An older config that still says `5` is treated as `1`. |
+| `[refresh] full_refresh_minutes` | `15` | Safety full refresh if the same song has played for this many minutes. A new song also does a full refresh. Bar ticks do not cause count-based full refreshes. Other screens still use `[refresh] full_refresh_every`. |
 | `[clock] after_seconds` | `120` | Idle seconds before the clock. `0` turns the clock off. |
 | `[clock] style` | `split` | `split` is time and date side by side; `big` is a large centered time. |
 | `[clock] format` | `12` | `12` or `24`. |
@@ -599,6 +600,7 @@ The Windows app has one setting, in `%LOCALAPPDATA%\PiNowPlaying\config.ini`:
 | `[display] clock_style` | `split` | `split` or `big`. |
 | `[display] clock_format` | `12` | `12` or `24`. |
 | `[display] paused_idle` | `yes` | Whether a paused song counts toward the clock. |
+| `[display] update_seconds` | `1` | Bar update interval: `1`, `5`, or `15`. The control window writes this. |
 
 If the file cannot be read, or the value is not a valid yes/no value (`yes`/`no`, `true`/`false`, `on`/`off`, `1`/`0`), the app logs `Could not read config` and uses the default, which is on.
 

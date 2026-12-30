@@ -21,6 +21,7 @@ class SettingsFileTests(unittest.TestCase):
             self.assertEqual(s.clock_style, "split")
             self.assertEqual(s.clock_format, 12)
             self.assertTrue(s.paused_idle)
+            self.assertEqual(s.update_seconds, 1)
 
     def test_old_config_without_display_section(self):
         with tempfile.TemporaryDirectory() as d:
@@ -36,7 +37,7 @@ class SettingsFileTests(unittest.TestCase):
             path.write_text("[artwork]\nonline_lookup = no\n", encoding="utf-8")
             save_display_settings(path, DisplaySettings(layout="bottom", clock_after=0,
                                                         clock_style="big", clock_format=24,
-                                                        paused_idle=False))
+                                                        paused_idle=False, update_seconds=15))
             text = path.read_text(encoding="utf-8")
             self.assertIn("online_lookup = no", text)
             s = load_display_settings(path)
@@ -45,9 +46,11 @@ class SettingsFileTests(unittest.TestCase):
             self.assertEqual(s.clock_style, "big")
             self.assertEqual(s.clock_format, 24)
             self.assertFalse(s.paused_idle)
+            self.assertEqual(s.update_seconds, 15)
             msg = s.to_message()
             self.assertEqual(msg["type"], "settings")
             self.assertEqual(msg["clock"], "off")
+            self.assertEqual(msg["update_seconds"], 15)
 
 
 if __name__ == "__main__":

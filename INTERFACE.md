@@ -37,17 +37,20 @@ Time, sent after the handshake and with each heartbeat:
 Display settings, sent after the handshake and whenever the Windows control window changes them:
 
 ```json
-{"type":"settings","v":1,"layout":"side","clock":"on","clock_after":120,"clock_style":"split","clock_format":12,"paused_idle":true}
+{"type":"settings","v":1,"layout":"side","clock":"on","clock_after":120,"clock_style":"split","clock_format":12,"paused_idle":true,"update_seconds":1}
 ```
 
 - `layout`: `side` (bar under the artist), `bottom` (full-width bar), or `off` (original layout)
 - `clock_after`: seconds before the idle clock, or `0` to turn the clock off
 - `clock_style`: `split` or `big`
 - `clock_format`: `12` or `24`
+- `update_seconds`: bar cadence while playing, `1`, `5`, or `15`. Default `1`.
 
 ## Pi behavior
 - Redraw only when the displayed content meaningfully changes. Do not redraw every second; e-paper refreshes are slow. Prefer partial refresh where supported.
-- While a song with a known duration is playing, the default layout updates the time-left bar about every 5 seconds on panels that support partial refresh. Panels without partial refresh update the bar much less often so they do not flash every few seconds.
+- While a song with a known duration is playing, the bar may tick once per second by default. The panel is refreshed only when the bar moved or the time text changed. The official V4 driver partial-refreshes the whole frame; it has no clean windowed update, so bar ticks use a full-frame partial refresh and stay in partial mode.
+- While a song is playing, the only full refreshes are once at each track change, and a safety full refresh if the same track has played for 15 minutes without one. Pause, resume, seek, and bar ticks do not trigger a count-based full refresh.
+- The idle clock, waiting screen, and nothing-playing screen keep the existing full-refresh policy.
 - If no message arrives for 45 seconds, show a disconnected/waiting screen.
 - After 2 minutes stopped, paused, or disconnected, show the clock unless the clock is turned off.
 

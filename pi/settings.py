@@ -17,6 +17,7 @@ log = logging.getLogger("now_playing.settings")
 LAYOUTS = ("side", "bottom", "off")
 CLOCK_STYLES = ("split", "big")
 CLOCK_DELAYS = (30, 60, 120, 300, 600, 0)  # 0 = clock off
+BAR_INTERVALS = (1, 5, 15)
 
 
 def _yes(value, default: bool) -> bool:
@@ -39,6 +40,29 @@ def _choice(value, allowed, default):
     return text if text in allowed else default
 
 
+def _config_bar_interval(value) -> int:
+    """Previous release defaulted to 5 s. Treat that old default as the new 1 s.
+
+    A later Windows settings message can still choose 5 or 15, and that choice
+    is saved in settings.json.
+    """
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return 1
+    if n == 5:
+        return 1
+    return n if n in BAR_INTERVALS else 1
+
+
+def _bar_interval(value, default: int = 1) -> int:
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default if default in BAR_INTERVALS else 1
+    return n if n in BAR_INTERVALS else (default if default in BAR_INTERVALS else 1)
+
+
 def _int(value, default: int, lo: Optional[int] = None, hi: Optional[int] = None) -> int:
     try:
         n = int(value)
@@ -55,7 +79,7 @@ def _int(value, default: int, lo: Optional[int] = None, hi: Optional[int] = None
 class DisplaySettings:
     layout: str = "side"  # side | bottom | off
     progress_enabled: bool = True
-    update_seconds: int = 5
+    update_seconds: int = 1
     show_time_left: bool = True
     clock_enabled: bool = True
     clock_after_seconds: int = 120
@@ -80,7 +104,7 @@ class DisplaySettings:
             self,
             layout=layout if progress_enabled else ("off" if layout == "off" else layout),
             progress_enabled=progress_enabled,
-            update_seconds=_int(self.update_seconds, 5, 1, 120),
+            update_seconds=_bar_interval(self.update_seconds),
             show_time_left=bool(self.show_time_left),
             clock_enabled=clock_enabled,
             clock_after_seconds=after if clock_enabled else 0,
@@ -119,7 +143,7 @@ class DisplaySettings:
         return DisplaySettings(
             layout=_choice(layout, LAYOUTS, cur.layout),
             progress_enabled=_yes(enabled_progress, cur.progress_enabled),
-            update_seconds=_int(data.get("update_seconds", cur.update_seconds), cur.update_seconds, 1, 120),
+            update_seconds=_bar_interval(data.get("update_seconds", cur.update_seconds), cur.update_seconds),
             show_time_left=_yes(data.get("show_time_left", cur.show_time_left), cur.show_time_left),
             clock_enabled=clock_enabled,
             clock_after_seconds=after_i,
@@ -155,7 +179,7 @@ def from_config(cfg) -> DisplaySettings:
     return DisplaySettings(
         layout=layout,
         progress_enabled=progress_on,
-        update_seconds=_int(get("progress", "update_seconds", "5"), 5, 1, 120),
+        update_seconds=_config_bar_interval(get("progress", "update_seconds", "1")),
         show_time_left=_yes(get("progress", "show_time_left", "yes"), True),
         clock_enabled=clock_on and after > 0,
         clock_after_seconds=after,
@@ -183,21 +207,31 @@ class SettingsStore:
         except (OSError, ValueError):
             return
         self.settings = DisplaySettings.from_mapping(data, self.settings)
+        if data.get("bar_interval_v") != 2 and self.settings.update_seconds == 5:
+            # Previous release stored the old 5 s default. Move it to 1 s once.
+            self.settings = replace(self.settings, update_seconds=1)
         log.info("loaded saved display settings from %s", self.path)
 
     def save(self) -> None:
         try:
             os.makedirs(self.state_dir, exist_ok=True)
             tmp = self.path + ".tmp"
+            payload = self.settings.to_dict()
+            payload["bar_interval_v"] = 2
             with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(self.settings.to_dict(), fh, indent=2, sort_keys=True)
+                json.dump(payload, fh, indent=2, sort_keys=True)
                 fh.write("\n")
             os.replace(tmp, self.path)
         except OSError as exc:
             log.warning("could not save display settings: %s", exc)
 
     def apply_message(self, data: dict) -> DisplaySettings:
-        self.settings = DisplaySettings.from_mapping(data, self.settings)
+        incoming = dict(data)
+        if "update_seconds" not in incoming and "bar_interval" not in incoming:
+            incoming["update_seconds"] = self.settings.update_seconds
+        elif "bar_interval" in incoming and "update_seconds" not in incoming:
+            incoming["update_seconds"] = incoming.get("bar_interval")
+        self.settings = DisplaySettings.from_mapping(incoming, self.settings)
         self.save()
         log.info("display settings updated: layout=%s clock=%s after=%s style=%s format=%s",
                  self.settings.layout, self.settings.clock_enabled, self.settings.clock_after_seconds,
