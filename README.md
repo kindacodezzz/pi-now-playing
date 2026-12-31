@@ -62,7 +62,7 @@ Double-click **Pi Now-Playing On-Off** to open a small control window. From ther
 
 If a player such as Amazon Music reports no position or duration, the PC can estimate the bar from a matched track length and a local timer. If there is no confident match, there is no bar.
 
-Lyrics mode is off by default. When it is on and synced lyrics are found, the current line fills the screen. With no lyrics, the normal cover screen stays.
+Lyrics mode is off by default. When it is on and synced lyrics are found, the current line fills the screen. With no lyrics, the normal cover screen stays. The PC sends each line `lyrics_lead_ms` early (default 500) so it appears in time for the e-paper refresh.
 
 The screen does not show the source app name or the album title. Those values are still sent in the protocol, but the Pi does not draw them.
 

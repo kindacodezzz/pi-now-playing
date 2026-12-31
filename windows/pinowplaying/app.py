@@ -299,7 +299,8 @@ class Companion:
         pos = state.position if state.position is not None else 0
         if state.status == "playing" and self.scheduler.last_sent_at is not None and not state.estimated:
             pos = pos  # Pi interpolates; PC position is already advanced by media.compute_times
-        line = line_at(lines, float(pos))
+        lead = self.display_settings.lyrics_lead_ms / 1000.0
+        line = line_at(lines, float(pos) + lead)
         payload = (key, line)
         if payload == self._last_lyric:
             return
