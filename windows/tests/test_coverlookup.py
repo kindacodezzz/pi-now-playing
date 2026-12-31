@@ -37,7 +37,10 @@ class CleanupTests(unittest.TestCase):
             ("Song | Artist", "Artist"): ("Song", "Artist"),
             ("Hey Ya! (Official HD Video)", "Outkast"): ("Hey Ya!", "Outkast"),
             ("Plain Song", "Plain Artist"): ("Plain Song", "Plain Artist"),
-            ("Song (feat. Someone)", "Artist"): ("Song (feat. Someone)", "Artist"),
+            ("Song (feat. Someone)", "Artist"): ("Song", "Artist"),
+            ("Death Cup [Explicit]", "Mom Jeans."): ("Death Cup", "Mom Jeans."),
+            ("*Death Cup*", "Mom Jeans."): ("Death Cup", "Mom Jeans."),
+            ("Song - Remastered 2011", "Artist"): ("Song", "Artist"),
         }
         for (t, a), want in cases.items():
             self.assertEqual(clean_for_search(t, a), want, (t, a))
@@ -129,7 +132,23 @@ class LookupTests(unittest.TestCase):
     def test_no_artist_and_no_split_returns_none(self):
         f = FakeFetch({})
         self.assertIsNone(lookup_cover("Some video", "", fetch=f))
-        self.assertEqual(f.urls, [])
+        self.assertTrue(f.urls)
+
+    def test_artist_equals_title_uses_title_only(self):
+        img = png_bytes()
+        f = FakeFetch({
+            "https://itunes.apple.com/search": itunes_payload([
+                {"trackName": "Edward 40hands", "artistName": "Mom Jeans.",
+                 "artworkUrl100": "https://img.example/a/100x100bb.jpg",
+                 "trackTimeMillis": 180000},
+            ]),
+            "https://img.example/": img,
+        })
+        self.assertEqual(lookup_cover("Edward 40hands", "Edward 40hands", fetch=f), img)
+        self.assertIn("term=Edward", f.urls[0])
+        self.assertNotIn("Edward+40hands+Edward", f.urls[0])
+        from pinowplaying.coverlookup import lookup_itunes_duration
+        self.assertEqual(lookup_itunes_duration("Edward 40hands", "Edward 40hands", fetch=f), 180)
 
     def test_service_background_and_cache(self):
         calls = []
