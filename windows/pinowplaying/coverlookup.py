@@ -153,21 +153,50 @@ def bigger_artwork_url(url: str, size: int = 600) -> str:
     return re.sub(r"/\d+x\d+bb(\.[a-z]+)?$", lambda m: f"/{size}x{size}bb{m.group(1) or ''}", url)
 
 
-def lookup_itunes(title: str, artist: str, fetch=None) -> Optional[bytes]:
+def itunes_match(title: str, artist: str, fetch=None) -> Optional[dict]:
+    """Return the first confident iTunes song result, or None."""
     fetch = fetch or _http_get
     term = f"{artist} {title}".strip()
     query = urllib.parse.urlencode({"term": term, "media": "music", "entity": "song", "limit": 10})
     payload = json.loads(fetch(f"{ITUNES_URL}?{query}", 2 * 1024 * 1024).decode("utf-8"))
     for r in payload.get("results", []) or []:
         if matches(title, artist, r.get("trackName", ""), r.get("artistName", "")):
-            url = r.get("artworkUrl100") or r.get("artworkUrl60")
-            if not url:
-                continue
-            data = fetch(bigger_artwork_url(url), MAX_IMAGE_BYTES)
-            if data:
-                log.info("Online cover (iTunes): %r - %r -> %r - %r",
-                         artist, title, r.get("artistName"), r.get("trackName"))
-                return data
+            return r
+    return None
+
+
+def lookup_itunes_duration(title: str, artist: str, fetch=None) -> Optional[int]:
+    """Track length in seconds from a confident iTunes match, or None."""
+    s_title, s_artist = clean_for_search(title, artist)
+    if not normalize(s_title) or not normalize(s_artist):
+        return None
+    try:
+        hit = itunes_match(s_title, s_artist, fetch)
+    except Exception as exc:
+        log.info("iTunes duration lookup failed: %s", exc)
+        return None
+    if not hit:
+        return None
+    try:
+        ms = int(hit.get("trackTimeMillis") or 0)
+    except (TypeError, ValueError):
+        return None
+    return ms // 1000 if ms > 0 else None
+
+
+def lookup_itunes(title: str, artist: str, fetch=None) -> Optional[bytes]:
+    fetch = fetch or _http_get
+    hit = itunes_match(title, artist, fetch)
+    if not hit:
+        return None
+    url = hit.get("artworkUrl100") or hit.get("artworkUrl60")
+    if not url:
+        return None
+    data = fetch(bigger_artwork_url(url), MAX_IMAGE_BYTES)
+    if data:
+        log.info("Online cover (iTunes): %r - %r -> %r - %r",
+                 artist, title, hit.get("artistName"), hit.get("trackName"))
+        return data
     return None
 
 

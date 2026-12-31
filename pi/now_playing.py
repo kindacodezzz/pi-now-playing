@@ -75,6 +75,9 @@ DEFAULTS = {
         "when_unsynced": "dashes",
         "timezone_offset_minutes": "",
     },
+    "lyrics": {
+        "enabled": "no",
+    },
 }
 
 
@@ -238,6 +241,8 @@ class App:
         self._seen_np_rx: Optional[float] = None
         self.last_track_key: Optional[str] = None
         self.last_layout: Optional[str] = None
+        self.lyric_partials = 0
+        self.last_lyric_line = ""
 
     def handle_bytes(self, data: bytes, now: float, port: Optional[SerialPort]) -> None:
         for line in self.lines.feed(data):
@@ -371,6 +376,12 @@ class App:
             self.last_clock_key = clock_key
         elif kind == "song":
             state = self._song_state(media, now)
+            if (self.store.settings.lyrics and state.lyric
+                    and state.status in ("playing", "paused")):
+                from protocol import ScreenState
+                state = ScreenState(mode="lyric", lyric=state.lyric, key=state.key,
+                                    title=state.title, artist=state.artist, status=state.status)
+                kind = "lyric"
         else:
             state = media
 
@@ -378,7 +389,7 @@ class App:
         img = render(state, w, h, palette=self.panel.palette, placeholder=self.placeholder)
         data = img.tobytes()
         switched = self.last_kind is not None and kind != self.last_kind
-        track_changed = (kind == "song" and self.last_track_key is not None
+        track_changed = (kind in ("song", "lyric") and self.last_track_key is not None
                          and state.key and state.key != self.last_track_key)
         force_full = False
         if switched:
@@ -397,6 +408,8 @@ class App:
                 force_full = True
         if kind == "clock" and self.clock_partials >= self.store.settings.clock_full_every:
             force_full = True
+        if kind == "lyric" and self.lyric_partials >= 20:
+            force_full = True
 
         bar_only = False
         if (kind == "song" and self.last_image_bytes is not None and not force_full
@@ -407,14 +420,17 @@ class App:
         if data != self.last_image_bytes or force_full:
             kind_refresh = self.panel.show(
                 img, force_full=force_full, bar_only=bar_only,
-                allow_count_full=(kind != "song"))
+                allow_count_full=(kind not in ("song", "lyric")))
             self.last_image_bytes = data
             self.refresh_count += 1
             if kind_refresh == "full":
                 self.last_full_mono = now
                 self.clock_partials = 0
+                self.lyric_partials = 0
             elif kind == "clock":
                 self.clock_partials += 1
+            elif kind == "lyric":
+                self.lyric_partials += 1
             log.log(logging.DEBUG if bar_only else logging.INFO,
                     "display refreshed (%s%s): mode=%s title=%r artist=%r artwork=%s",
                     kind_refresh, ", bar" if bar_only else "",
@@ -424,7 +440,7 @@ class App:
         else:
             self.force_redraw = False
             self.last_kind = kind
-        if kind == "song" and state.key:
+        if kind in ("song", "lyric") and state.key:
             self.last_track_key = state.key
         self._maybe_sleep(kind)
 

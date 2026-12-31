@@ -205,11 +205,17 @@ class SettingsMsg:
 
 
 @dataclass
+class LyricMsg:
+    key: str = ""
+    line: str = ""
+
+
+@dataclass
 class Ignored:
     reason: str
 
 
-Event = Union[Hello, NowPlaying, Artwork, TimeSync, SettingsMsg, Ignored]
+Event = Union[Hello, NowPlaying, Artwork, TimeSync, SettingsMsg, LyricMsg, Ignored]
 
 
 def parse_line(line: bytes) -> Event:
@@ -233,6 +239,11 @@ def parse_line(line: bytes) -> Event:
         return TimeSync.from_message(msg)
     if mtype == "settings":
         return SettingsMsg(data=msg)
+    if mtype == "lyric":
+        return LyricMsg(
+            key=msg.get("key") if isinstance(msg.get("key"), str) else "",
+            line=msg.get("line") if isinstance(msg.get("line"), str) else "",
+        )
     return Ignored("unknown type %r" % (mtype,))
 
 
@@ -259,6 +270,8 @@ class Session:
         self.now_playing_rx: Optional[float] = None
         self.last_time: Optional[TimeSync] = None
         self.last_settings: Optional[dict] = None
+        self.lyric_key = ""
+        self.lyric_line = ""
         self.seeked = False
 
     def on_line(self, line: bytes, now: float) -> Optional[bytes]:
@@ -284,6 +297,11 @@ class Session:
             return None
         if isinstance(ev, SettingsMsg):
             self.last_settings = ev.data
+            return None
+        if isinstance(ev, LyricMsg):
+            self.lyric_key = ev.key
+            if ev.line.strip():
+                self.lyric_line = ev.line.strip()
             return None
         assert isinstance(ev, NowPlaying)
         self.now_playing = ev
@@ -353,6 +371,7 @@ class Session:
             position=np.position,
             duration=np.duration,
             status=np.status,
+            lyric=self.lyric_line if self.lyric_key == np.key else "",
         )
 
 
@@ -379,6 +398,8 @@ class ScreenState:
     clock_long_date: str = ""
     clock_style: str = "split"
     clock_show_date: bool = True
+    lyric: str = ""
+    lyric_mode: bool = False
 
     def with_position(self, position: Optional[int]) -> "ScreenState":
         return replace(self, position=position)

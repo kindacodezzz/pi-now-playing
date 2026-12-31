@@ -64,6 +64,7 @@ class DisplaySettings:
     paused_idle: bool = True
     send_time: bool = True
     update_seconds: int = 1
+    lyrics: bool = False
 
     def normalized(self) -> "DisplaySettings":
         layout = self.layout if self.layout in LAYOUTS else "side"
@@ -73,7 +74,8 @@ class DisplaySettings:
         interval = self.update_seconds if self.update_seconds in BAR_INTERVALS else 1
         return replace(self, layout=layout, clock_after=after, clock_style=style,
                        clock_format=fmt, paused_idle=bool(self.paused_idle),
-                       send_time=bool(self.send_time), update_seconds=interval)
+                       send_time=bool(self.send_time), update_seconds=interval,
+                       lyrics=bool(self.lyrics))
 
     def to_message(self) -> dict:
         n = self.normalized()
@@ -87,6 +89,7 @@ class DisplaySettings:
             "clock_format": n.clock_format,
             "paused_idle": n.paused_idle,
             "update_seconds": n.update_seconds,
+            "lyrics": n.lyrics,
         }
 
 
@@ -126,9 +129,12 @@ def load_display_settings(path: Path) -> DisplaySettings:
                 interval = int(parser.get("display", "update_seconds"))
             except ValueError:
                 interval = cfg.update_seconds
+        lyrics = cfg.lyrics
+        if parser.has_option("display", "lyrics"):
+            lyrics = parser.getboolean("display", "lyrics")
         cfg = DisplaySettings(layout=layout, clock_after=after, clock_style=style,
                               clock_format=fmt, paused_idle=paused, send_time=send_time,
-                              update_seconds=interval)
+                              update_seconds=interval, lyrics=lyrics)
     except (OSError, ValueError, configparser.Error) as exc:
         log.warning("Could not read display settings from %s: %s (using defaults)", path, exc)
         return DEFAULTS
@@ -156,6 +162,7 @@ def save_display_settings(path: Path, settings: DisplaySettings) -> None:
     parser.set("display", "clock_format", str(n.clock_format))
     parser.set("display", "paused_idle", "yes" if n.paused_idle else "no")
     parser.set("display", "update_seconds", str(n.update_seconds))
+    parser.set("display", "lyrics", "yes" if n.lyrics else "no")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as fh:
         parser.write(fh)

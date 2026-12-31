@@ -503,6 +503,31 @@ def only_region_changed(old: bytes, new: bytes, width: int, height: int,
     return old != new
 
 
+def _draw_lyric(img: Image.Image, text: str) -> None:
+    d = ImageDraw.Draw(img)
+    w, h = img.size
+    text = (text or "").strip()
+    if not text:
+        _placeholder_cover(d, w // 2 - 28, h // 2 - 28, 56)
+        return
+    margin = 8
+    chosen = None
+    for size in range(28, 11, -1):
+        font = FontSet(size, bold=True)
+        lines = wrap_text(font, text, w - 2 * margin, 3)
+        if lines and len(lines) * font.line_height() <= h - 2 * margin and not (
+                lines[-1].endswith("\u2026") and not text.endswith("\u2026")):
+            chosen = (font, lines)
+            break
+        chosen = (font, lines)
+    font, lines = chosen
+    block = len(lines) * font.line_height()
+    y = max(margin, (h - block) // 2)
+    for ln in lines:
+        font.draw(d, ((w - font.width(ln)) / 2, y), ln)
+        y += font.line_height()
+
+
 def render(state: ScreenState, width: int = 250, height: int = 122, palette: str = "mono",
            placeholder: bool = True) -> Image.Image:
     """Render a ScreenState to an RGB image of the given landscape size.
@@ -513,6 +538,9 @@ def render(state: ScreenState, width: int = 250, height: int = 122, palette: str
     # Mode "1" so text and lines are drawn without anti-aliasing (crisp on e-paper).
     img = Image.new("1", (width, height), 1)
 
+    if state.mode == "lyric":
+        _draw_lyric(img, state.lyric)
+        return img.convert("RGB")
     if state.mode == "clock":
         if state.clock_style == "big":
             _draw_clock_big(img, state)

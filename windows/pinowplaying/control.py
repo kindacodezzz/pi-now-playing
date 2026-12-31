@@ -30,6 +30,7 @@ IDC_FORMAT = 204
 IDC_PAUSED = 205
 IDC_HINT = 206
 IDC_BAR = 207
+IDC_LYRICS = 208
 
 WM_DESTROY = 0x0002
 WM_CLOSE = 0x0010
@@ -287,10 +288,14 @@ def _run_win32(base: Path) -> int:
         paused = False
         if paused_hwnd:
             paused = int(send_message(user32, paused_hwnd, BM_GETCHECK, 0, 0)) == BST_CHECKED
+        lyrics_hwnd = user32.GetDlgItem(state["hwnd"], IDC_LYRICS)
+        lyrics = False
+        if lyrics_hwnd:
+            lyrics = int(send_message(user32, lyrics_hwnd, BM_GETCHECK, 0, 0)) == BST_CHECKED
         prev = load_display_settings(base / "config.ini")
         return DisplaySettings(
             layout=layout, clock_after=delay, clock_style=style, clock_format=fmt,
-            paused_idle=paused, send_time=prev.send_time, update_seconds=bar,
+            paused_idle=paused, send_time=prev.send_time, update_seconds=bar, lyrics=lyrics,
         ).normalized()
 
     def apply_settings() -> None:
@@ -358,8 +363,10 @@ def _run_win32(base: Path) -> int:
                           16, 332, 340, 100, IDC_FORMAT)
         paused = add_control("BUTTON", "A paused song counts toward the clock",
                              BS_AUTOCHECKBOX | WS_TABSTOP, 16, 370, 340, 22, IDC_PAUSED)
+        lyrics = add_control("BUTTON", "Lyrics",
+                             BS_AUTOCHECKBOX | WS_TABSTOP, 16, 396, 340, 22, IDC_LYRICS)
         add_control("STATIC", "Changes apply live. No SSH or reinstall needed.",
-                    SS_LEFT, 16, 402, 340, 36, IDC_HINT)
+                    SS_LEFT, 16, 426, 340, 36, IDC_HINT)
         fill_combo(layout, LAYOUT_LABELS, settings.layout)
         fill_combo(bar, BAR_LABELS, settings.update_seconds)
         fill_combo(delay, DELAY_LABELS, settings.clock_after)
@@ -368,6 +375,9 @@ def _run_win32(base: Path) -> int:
         if paused:
             send_message(user32, paused, BM_SETCHECK,
                          BST_CHECKED if settings.paused_idle else BST_UNCHECKED, 0)
+        if lyrics:
+            send_message(user32, lyrics, BM_SETCHECK,
+                         BST_CHECKED if settings.lyrics else BST_UNCHECKED, 0)
         refresh_status()
 
     @WNDPROC
@@ -382,7 +392,7 @@ def _run_win32(base: Path) -> int:
                 if ctrl in (IDC_LAYOUT, IDC_BAR, IDC_DELAY, IDC_STYLE, IDC_FORMAT) and note == CBN_SELCHANGE:
                     apply_settings()
                     return 0
-                if ctrl == IDC_PAUSED and note == BN_CLICKED:
+                if ctrl in (IDC_PAUSED, IDC_LYRICS) and note == BN_CLICKED:
                     apply_settings()
                     return 0
             elif msg == WM_TIMER:
@@ -416,7 +426,7 @@ def _run_win32(base: Path) -> int:
     hwnd = user32.CreateWindowExW(
         0, WINDOW_CLASS, WINDOW_TITLE,
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
-        CW_USEDEFAULT, CW_USEDEFAULT, 390, 500,
+        CW_USEDEFAULT, CW_USEDEFAULT, 390, 530,
         None, None, hinst, None,
     )
     if not hwnd:
