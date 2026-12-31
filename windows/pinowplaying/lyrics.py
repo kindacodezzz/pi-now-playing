@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 from typing import Optional
 
-from .coverlookup import USER_AGENT, clean_for_search
+from .coverlookup import USER_AGENT, clean_artist, clean_for_search, clean_title, normalize
 
 log = logging.getLogger("pinowplaying.lyrics")
 
@@ -48,31 +48,107 @@ def _get(url: str) -> Optional[object]:
         return json.loads(resp.read(2 * 1024 * 1024).decode("utf-8"))
 
 
-def fetch_synced(title: str, artist: str, album: str = "", duration: Optional[int] = None,
-                 getter=None) -> list[tuple[float, str]]:
-    getter = getter or _get
-    s_title, s_artist = clean_for_search(title, artist)
-    params = {"track_name": s_title or title, "artist_name": s_artist or artist}
+def _title_ok(want: str, got: str) -> bool:
+    a, b = normalize(clean_title(want)), normalize(clean_title(got))
+    if not a or not b:
+        return False
+    return a == b or a in b or b in a
+
+
+def _artist_ok(want: str, got: str) -> bool:
+    a, b = normalize(clean_artist(want)), normalize(clean_artist(got))
+    if not a or not b:
+        return False
+    return a == b or a in b or b in a
+
+
+def choose_search_result(results, title: str, artist: str, duration: Optional[int] = None):
+    """Pick the best synced search hit, or None."""
+    candidates = []
+    for item in results or []:
+        if not isinstance(item, dict) or not item.get("syncedLyrics"):
+            continue
+        if not _title_ok(title, item.get("trackName") or item.get("name") or ""):
+            continue
+        item_dur = item.get("duration")
+        try:
+            item_dur = int(round(float(item_dur))) if item_dur is not None else None
+        except (TypeError, ValueError):
+            item_dur = None
+        if duration and item_dur is not None and abs(item_dur - int(duration)) > 5:
+            continue
+        artist_hit = _artist_ok(artist, item.get("artistName") or "")
+        delta = abs(item_dur - int(duration)) if duration and item_dur is not None else 9999
+        candidates.append((0 if artist_hit else 1, delta, item))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda row: (row[0], row[1]))
+    return candidates[0][2]
+
+
+def _get_synced(getter, title: str, artist: str, album: str, duration: Optional[int], label: str):
+    params = {"track_name": title, "artist_name": artist}
     if album:
         params["album_name"] = album
     if duration:
         params["duration"] = str(int(duration))
     try:
         data = getter(GET_URL + "?" + urllib.parse.urlencode(params))
-        if isinstance(data, dict) and data.get("syncedLyrics"):
-            return parse_synced(data["syncedLyrics"])
     except Exception as exc:
-        log.info("LRCLIB get failed: %s", exc)
+        log.info("Lyrics %s: no synced lyrics (%s)", label, exc)
+        return None
+    if isinstance(data, dict) and data.get("syncedLyrics"):
+        log.info("Lyrics matched via %s for %r - %r", label, artist, title)
+        return parse_synced(data["syncedLyrics"])
+    log.info("Lyrics %s: no synced lyrics", label)
+    return None
+
+
+def _search_synced(getter, params: dict, title: str, artist: str, duration: Optional[int], label: str):
     try:
-        data = getter(SEARCH_URL + "?" + urllib.parse.urlencode({
-            "track_name": params["track_name"], "artist_name": params["artist_name"],
-        }))
-        if isinstance(data, list):
-            for item in data:
-                if isinstance(item, dict) and item.get("syncedLyrics"):
-                    return parse_synced(item["syncedLyrics"])
+        data = getter(SEARCH_URL + "?" + urllib.parse.urlencode(params))
     except Exception as exc:
-        log.info("LRCLIB search failed: %s", exc)
+        log.info("Lyrics %s: no synced lyrics (%s)", label, exc)
+        return None
+    hit = choose_search_result(data if isinstance(data, list) else [], title, artist, duration)
+    if hit:
+        log.info("Lyrics matched via %s for %r - %r", label, artist, title)
+        return parse_synced(hit["syncedLyrics"])
+    log.info("Lyrics %s: no synced lyrics", label)
+    return None
+
+
+def fetch_synced(title: str, artist: str, album: str = "", duration: Optional[int] = None,
+                 getter=None) -> list[tuple[float, str]]:
+    getter = getter or _get
+    s_title, s_artist = clean_for_search(title, artist)
+    s_artist = clean_artist(s_artist or artist)
+    original_artist = clean_artist(artist) or artist
+    log.info("Lyrics lookup start: %r - %r", artist, title)
+
+    found = _get_synced(getter, title, original_artist, album, duration, "get original")
+    if found:
+        return found
+    if (s_title or title) != title or (s_artist or artist) != original_artist:
+        found = _get_synced(getter, s_title or title, s_artist or original_artist, album, duration,
+                            "get normalized")
+        if found:
+            return found
+    else:
+        log.info("Lyrics get normalized: skipped, title and artist already clean")
+
+    found = _search_synced(
+        getter,
+        {"track_name": s_title or title, "artist_name": s_artist or original_artist},
+        s_title or title, s_artist or original_artist, duration, "search track+artist")
+    if found:
+        return found
+    q = ("%s %s" % (s_title or title, s_artist or original_artist)).strip()
+    found = _search_synced(getter, {"q": q}, s_title or title, s_artist or original_artist,
+                           duration, "search q")
+    if found:
+        return found
+    log.info("Lyrics: no synced lyrics for %r - %r", artist, title)
     return []
 
 

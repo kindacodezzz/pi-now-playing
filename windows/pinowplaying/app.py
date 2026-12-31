@@ -291,8 +291,7 @@ class Companion:
         if state.status == "stopped" or not state.title:
             return
         key = artwork_key(state)
-        if state.duration:
-            self.lyrics.request(key, state.title, state.artist, state.album, state.duration)
+        self.lyrics.request(key, state.title, state.artist, state.album, state.duration)
         lines = self.lyrics.lines(key)
         if not lines:
             return
