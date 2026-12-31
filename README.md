@@ -60,6 +60,10 @@ If playback is stopped, paused, or the PC is disconnected for **2 minutes**, the
 
 Double-click **Pi Now-Playing On-Off** to open a small control window. From there you can turn the companion on or off, choose the now-playing layout and bar update interval, and change the clock delay, style, and 12/24-hour format. Those choices are saved on the PC and sent to the Pi, which keeps them across disconnects and reboots.
 
+If a player such as Amazon Music reports no position or duration, the PC can estimate the bar from a matched track length and a local timer. If there is no confident match, there is no bar.
+
+Lyrics mode is off by default. When it is on and synced lyrics are found, the current line fills the screen. With no lyrics, the normal cover screen stays.
+
 The screen does not show the source app name or the album title. Those values are still sent in the protocol, but the Pi does not draw them.
 
 ### Which players work?

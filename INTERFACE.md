@@ -45,6 +45,15 @@ Display settings, sent after the handshake and whenever the Windows control wind
 - `clock_style`: `split` or `big`
 - `clock_format`: `12` or `24`
 - `update_seconds`: bar cadence while playing, `1`, `5`, or `15`. Default `1`.
+- `lyrics`: `true` to show synced lyrics full-screen when a line is available. Default off.
+
+Current lyric line, sent only when the line changes:
+
+```json
+{"type":"lyric","v":1,"key":"Song|Artist","line":"The current line"}
+```
+
+If a player publishes no timeline, the PC may fill `position` and `duration` from a matched track length and a local timer, and set `"estimated": true`.
 
 ## Pi behavior
 - Redraw only when the displayed content meaningfully changes. Do not redraw every second; e-paper refreshes are slow. Prefer partial refresh where supported.

@@ -90,6 +90,7 @@ class DisplaySettings:
     clock_full_every: int = 30
     return_full: bool = True
     when_unsynced: str = "dashes"  # dashes | hide
+    lyrics: bool = False
 
     def normalized(self) -> "DisplaySettings":
         layout = _choice(self.layout, LAYOUTS, "side")
@@ -115,6 +116,7 @@ class DisplaySettings:
             clock_full_every=_int(self.clock_full_every, 30, 1, 1000),
             return_full=bool(self.return_full),
             when_unsynced=unsynced,
+            lyrics=bool(self.lyrics),
         )
 
     def to_dict(self) -> dict:
@@ -157,6 +159,7 @@ class DisplaySettings:
             return_full=_yes(data.get("return_full", cur.return_full), cur.return_full),
             when_unsynced=_choice(data.get("when_unsynced", cur.when_unsynced), ("dashes", "hide"),
                                   cur.when_unsynced),
+            lyrics=_yes(data.get("lyrics", cur.lyrics), cur.lyrics),
         ).normalized()
 
 
@@ -190,6 +193,7 @@ def from_config(cfg) -> DisplaySettings:
         clock_full_every=_int(get("clock", "full_every", "30"), 30, 1, 1000),
         return_full=_yes(get("clock", "return_full", "yes"), True),
         when_unsynced=get("clock", "when_unsynced", "dashes") or "dashes",
+        lyrics=_yes(get("lyrics", "enabled", "no"), False),
     ).normalized()
 
 

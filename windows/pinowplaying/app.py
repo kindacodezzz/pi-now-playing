@@ -19,7 +19,10 @@ from .artwork import ArtworkTracker, artwork_key, encode_artwork, make_artwork_p
 from .config import load_config
 from .coverlookup import CoverLookupService
 from .media import build_state, choose_session
-from .protocol import SendScheduler, encode_now_playing, encode_settings, encode_time
+from .protocol import SendScheduler, encode_lyric, encode_now_playing, encode_settings, encode_time
+from .estimate import EstimateClock, apply_estimate, needs_estimate
+from .lyrics import LyricsCache, line_at
+from .coverlookup import lookup_itunes_duration
 from .settings import config_mtime, load_display_settings
 from .serial_link import PiLink, is_bluetooth, is_gadget, list_ports, rank_ports
 from .sources import SourceDetector, is_browser_aumid
@@ -133,6 +136,11 @@ class Companion:
         self._settings_mtime = config_mtime(self.config_path)
         self._settings_sent = None
         self._need_hello_extras = False
+        self.estimate = EstimateClock()
+        self._duration_pending: set[str] = set()
+        self._duration_cache: dict[str, Optional[int]] = {}
+        self.lyrics = LyricsCache()
+        self._last_lyric: Optional[tuple] = None
 
     async def read_state(self):
         sessions = await self.reader.read_sessions()
@@ -192,6 +200,8 @@ class Companion:
         if read_ok:
             self.artwork.observe(artwork_key(self.state), thumb, now)
         self._update_online_cover(now)
+        self._update_estimate(now)
+        self.state = apply_estimate(self.state, self.estimate, now) if self.state else self.state
 
         key = self.state.content_key()
         if key != self._last_logged:
@@ -239,12 +249,62 @@ class Companion:
                     self._settings_sent = self.display_settings
                     log.debug("Sent display settings")
                 self._need_hello_extras = False
+            self._send_lyric(now)
 
     def _reload_settings_if_changed(self) -> None:
         mtime = config_mtime(self.config_path)
         if mtime != self._settings_mtime:
             self.display_settings = load_display_settings(self.config_path)
             self._settings_mtime = mtime
+
+    def _update_estimate(self, now: float) -> None:
+        state = self.state
+        if state is None:
+            return
+        key = artwork_key(state)
+        self.estimate.observe(key, state.status, now)
+        if not needs_estimate(state):
+            return
+        if key in self._duration_cache:
+            self.estimate.set_duration(key, self._duration_cache[key])
+            return
+        if key in self._duration_pending:
+            return
+        self._duration_pending.add(key)
+        title, artist = state.title, state.artist
+
+        def run():
+            try:
+                dur = lookup_itunes_duration(title, artist)
+            except Exception:
+                dur = None
+            self._duration_cache[key] = dur
+            self._duration_pending.discard(key)
+            self.estimate.set_duration(key, dur)
+
+        threading.Thread(target=run, name="duration", daemon=True).start()
+
+    def _send_lyric(self, now: float) -> None:
+        if not self.display_settings.lyrics or not self.link.connected or self.state is None:
+            return
+        state = self.state.normalized()
+        if state.status == "stopped" or not state.title:
+            return
+        key = artwork_key(state)
+        if state.duration:
+            self.lyrics.request(key, state.title, state.artist, state.album, state.duration)
+        lines = self.lyrics.lines(key)
+        if not lines:
+            return
+        pos = state.position if state.position is not None else 0
+        if state.status == "playing" and self.scheduler.last_sent_at is not None and not state.estimated:
+            pos = pos  # Pi interpolates; PC position is already advanced by media.compute_times
+        line = line_at(lines, float(pos))
+        payload = (key, line)
+        if payload == self._last_lyric:
+            return
+        if self.link.send(encode_lyric(key, line)):
+            self._last_lyric = payload
 
     def _send_time(self) -> None:
         if not self.display_settings.send_time or not self.link.connected:

@@ -50,6 +50,7 @@ class NowPlaying:
     status: str = "stopped"
     position: Optional[int] = None
     duration: Optional[int] = None
+    estimated: bool = False
 
     def normalized(self) -> "NowPlaying":
         status = self.status if self.status in VALID_STATUSES else "stopped"
@@ -71,7 +72,7 @@ class NowPlaying:
 
     def to_dict(self) -> dict:
         n = self.normalized()
-        return {
+        data = {
             "type": "now_playing",
             "v": PROTOCOL_VERSION,
             "title": n.title,
@@ -82,6 +83,9 @@ class NowPlaying:
             "position": n.position,
             "duration": n.duration,
         }
+        if n.estimated:
+            data["estimated"] = True
+        return data
 
 
 STOPPED = NowPlaying()
@@ -108,6 +112,10 @@ def encode_time(unix: int, utc_offset: int, tz: str = "") -> bytes:
         "utc_offset": int(utc_offset),
         "tz": tz or "",
     })
+
+
+def encode_lyric(key: str, line: str) -> bytes:
+    return encode_line({"type": "lyric", "v": PROTOCOL_VERSION, "key": key, "line": line})
 
 
 def encode_settings(payload: dict) -> bytes:
