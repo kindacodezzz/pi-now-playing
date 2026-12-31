@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import toggle
 from .settings import (
-    BAR_LABELS, DELAY_LABELS, FORMAT_LABELS, LAYOUT_LABELS, STYLE_LABELS,
+    BAR_LABELS, DELAY_LABELS, FORMAT_LABELS, LAYOUT_LABELS, LEAD_LABELS, STYLE_LABELS,
     DisplaySettings, load_display_settings, save_display_settings,
 )
 
@@ -31,6 +31,7 @@ IDC_PAUSED = 205
 IDC_HINT = 206
 IDC_BAR = 207
 IDC_LYRICS = 208
+IDC_LEAD = 209
 
 WM_DESTROY = 0x0002
 WM_CLOSE = 0x0010
@@ -292,10 +293,12 @@ def _run_win32(base: Path) -> int:
         lyrics = False
         if lyrics_hwnd:
             lyrics = int(send_message(user32, lyrics_hwnd, BM_GETCHECK, 0, 0)) == BST_CHECKED
+        lead = LEAD_LABELS[max(0, combo_sel(IDC_LEAD))][0]
         prev = load_display_settings(base / "config.ini")
         return DisplaySettings(
             layout=layout, clock_after=delay, clock_style=style, clock_format=fmt,
             paused_idle=paused, send_time=prev.send_time, update_seconds=bar, lyrics=lyrics,
+            lyrics_lead_ms=lead,
         ).normalized()
 
     def apply_settings() -> None:
@@ -365,13 +368,18 @@ def _run_win32(base: Path) -> int:
                              BS_AUTOCHECKBOX | WS_TABSTOP, 16, 370, 340, 22, IDC_PAUSED)
         lyrics = add_control("BUTTON", "Lyrics",
                              BS_AUTOCHECKBOX | WS_TABSTOP, 16, 396, 340, 22, IDC_LYRICS)
+        add_control("STATIC", "Lyrics timing", SS_LEFT, 16, 424, 340, 18, 0)
+        lead = add_control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP | WS_BORDER,
+                           16, 444, 340, 160, IDC_LEAD)
         add_control("STATIC", "Changes apply live. No SSH or reinstall needed.",
-                    SS_LEFT, 16, 426, 340, 36, IDC_HINT)
+                    SS_LEFT, 16, 478, 340, 36, IDC_HINT)
         fill_combo(layout, LAYOUT_LABELS, settings.layout)
         fill_combo(bar, BAR_LABELS, settings.update_seconds)
         fill_combo(delay, DELAY_LABELS, settings.clock_after)
         fill_combo(style, STYLE_LABELS, settings.clock_style)
         fill_combo(fmt, FORMAT_LABELS, settings.clock_format)
+        lead_ms = min(LEAD_LABELS, key=lambda item: abs(item[0] - settings.lyrics_lead_ms))[0]
+        fill_combo(lead, LEAD_LABELS, lead_ms)
         if paused:
             send_message(user32, paused, BM_SETCHECK,
                          BST_CHECKED if settings.paused_idle else BST_UNCHECKED, 0)
@@ -389,7 +397,7 @@ def _run_win32(base: Path) -> int:
                 if ctrl == IDC_POWER and note == BN_CLICKED:
                     on_power()
                     return 0
-                if ctrl in (IDC_LAYOUT, IDC_BAR, IDC_DELAY, IDC_STYLE, IDC_FORMAT) and note == CBN_SELCHANGE:
+                if ctrl in (IDC_LAYOUT, IDC_BAR, IDC_DELAY, IDC_STYLE, IDC_FORMAT, IDC_LEAD) and note == CBN_SELCHANGE:
                     apply_settings()
                     return 0
                 if ctrl in (IDC_PAUSED, IDC_LYRICS) and note == BN_CLICKED:
@@ -426,7 +434,7 @@ def _run_win32(base: Path) -> int:
     hwnd = user32.CreateWindowExW(
         0, WINDOW_CLASS, WINDOW_TITLE,
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
-        CW_USEDEFAULT, CW_USEDEFAULT, 390, 530,
+        CW_USEDEFAULT, CW_USEDEFAULT, 390, 580,
         None, None, hinst, None,
     )
     if not hwnd:

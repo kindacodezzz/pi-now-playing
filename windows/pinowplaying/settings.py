@@ -40,6 +40,15 @@ BAR_LABELS = (
     (5, "Every 5 seconds"),
     (15, "Every 15 seconds"),
 )
+LEAD_LABELS = (
+    (0, "0 s early"),
+    (250, "0.25 s early"),
+    (500, "0.5 s early"),
+    (750, "0.75 s early"),
+    (1000, "1 s early"),
+    (1500, "1.5 s early"),
+    (2000, "2 s early"),
+)
 
 
 def _yes(value, default: bool) -> bool:
