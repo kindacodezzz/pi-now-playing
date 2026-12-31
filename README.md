@@ -4,7 +4,7 @@ A small e-paper screen that shows the album cover, song title, artist, and a tim
 
 ## About
 
-Pi Now-Playing is a hobby project built around a Raspberry Pi Zero 2 W and a Waveshare 2.13" e-paper HAT. You plug the Pi into a Windows PC with a USB data cable. The screen then shows the current song from YouTube, Amazon Music, and other players that appear in the Windows media controls.
+Pi Now-Playing is a hobby project built around a Raspberry Pi Zero 2 W and a Waveshare 2.13" e-paper HAT. You plug the Pi into a Windows PC with a USB data cable. The screen then shows the current song from YouTube, Amazon Music, Spotify and other players that appear in the Windows media controls.
 
 There are two pieces of software:
 
