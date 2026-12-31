@@ -31,6 +31,7 @@ CAA_RELEASE_URL = "https://coverartarchive.org/release/{mbid}/front-500"
 CAA_GROUP_URL = "https://coverartarchive.org/release-group/{mbid}/front-500"
 # MusicBrainz asks for a meaningful User-Agent identifying the application.
 USER_AGENT = "PiNowPlayingCompanion/1.0 (Windows; personal now-playing display)"
+MB_USER_AGENT = "PiNowPlaying/1.x ( https://github.com/kindacodezzz/pi-now-playing )"
 HTTP_TIMEOUT = 15.0
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MUSICBRAINZ_MIN_INTERVAL = 1.1  # seconds between MusicBrainz requests (~1 req/s)
@@ -82,7 +83,10 @@ def clean_title(title: str) -> str:
         t = _BRACKETED.sub(repl, t)
         t = _TRAILING_DASH.sub("", t)
     t = _FEAT.sub("", t)
-    return " ".join(t.split()).strip(" -–—|")
+    t = re.sub(r"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring)\b[^\)\]]*[\)\]]", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"\s+-\s+remaster(?:ed)?\b.*$", "", t, flags=re.IGNORECASE)
+    t = t.strip(" -–—|*\"'")
+    return " ".join(t.split())
 
 
 def clean_for_search(title: str, artist: str) -> tuple[str, str]:
@@ -138,9 +142,18 @@ def artist_score(want: str, got: str) -> float:
 
 
 def matches(title: str, artist: str, cand_title: str, cand_artist: str) -> bool:
-    t = similarity(normalize(title), normalize(cand_title))
+    t = similarity(normalize(clean_title(title)), normalize(clean_title(cand_title)))
     a = artist_score(normalize(artist), normalize(cand_artist))
     return t >= TITLE_THRESHOLD and a >= ARTIST_THRESHOLD
+
+
+def title_only_search(title: str, artist: str) -> bool:
+    nt, na = normalize(clean_title(title)), normalize(artist)
+    return (not na) or na == nt
+
+
+def title_matches(title: str, cand_title: str) -> bool:
+    return similarity(normalize(clean_title(title)), normalize(clean_title(cand_title))) >= TITLE_THRESHOLD
 
 
 def _http_get(url: str, max_bytes: int) -> bytes:
@@ -156,19 +169,29 @@ def bigger_artwork_url(url: str, size: int = 600) -> str:
 def itunes_match(title: str, artist: str, fetch=None) -> Optional[dict]:
     """Return the first confident iTunes song result, or None."""
     fetch = fetch or _http_get
-    term = f"{artist} {title}".strip()
+    title_only = title_only_search(title, artist)
+    term = title.strip() if title_only else f"{artist} {title}".strip()
     query = urllib.parse.urlencode({"term": term, "media": "music", "entity": "song", "limit": 10})
     payload = json.loads(fetch(f"{ITUNES_URL}?{query}", 2 * 1024 * 1024).decode("utf-8"))
-    for r in payload.get("results", []) or []:
+    results = payload.get("results", []) or []
+    if title_only:
+        top = results[0] if results else None
+        if top and title_matches(title, top.get("trackName", "")):
+            log.info("iTunes title-only match: %r -> %r - %r", title, top.get("artistName"), top.get("trackName"))
+            return top
+        log.info("iTunes title-only: no match for %r", title)
+        return None
+    for r in results:
         if matches(title, artist, r.get("trackName", ""), r.get("artistName", "")):
             return r
+    log.info("iTunes: no confident match for %r - %r", artist, title)
     return None
 
 
 def lookup_itunes_duration(title: str, artist: str, fetch=None) -> Optional[int]:
     """Track length in seconds from a confident iTunes match, or None."""
     s_title, s_artist = clean_for_search(title, artist)
-    if not normalize(s_title) or not normalize(s_artist):
+    if not normalize(s_title):
         return None
     try:
         hit = itunes_match(s_title, s_artist, fetch)
@@ -232,15 +255,41 @@ def _credit_name(credit) -> str:
     return "".join(parts).strip()
 
 
+def _musicbrainz_get(fetch, url: str) -> bytes:
+    """Fetch MusicBrainz JSON, retrying once after a 503."""
+    def once():
+        if fetch is _http_get or fetch is None:
+            req = urllib.request.Request(url, headers={"User-Agent": MB_USER_AGENT, "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+                return resp.read(2 * 1024 * 1024)
+        return fetch(url, 2 * 1024 * 1024)
+
+    try:
+        return once()
+    except urllib.error.HTTPError as exc:
+        if exc.code != 503:
+            raise
+        log.info("MusicBrainz 503; retrying once")
+        time.sleep(1.5)
+        return once()
+
+
 def lookup_musicbrainz(title: str, artist: str, fetch=None, limiter: Optional[_RateLimiter] = None) -> Optional[bytes]:
     fetch = fetch or _http_get
     limiter = limiter or _mb_limiter
-    query = f"recording:{_mb_quote(title)} AND artist:{_mb_quote(artist)}"
+    if title_only_search(title, artist):
+        query = f"recording:{_mb_quote(title)}"
+    else:
+        query = f"recording:{_mb_quote(title)} AND artist:{_mb_quote(artist)}"
     url = MUSICBRAINZ_URL + "?" + urllib.parse.urlencode({"query": query, "fmt": "json", "limit": 8})
     limiter.wait()
-    payload = json.loads(fetch(url, 2 * 1024 * 1024).decode("utf-8"))
+    payload = json.loads(_musicbrainz_get(fetch, url).decode("utf-8"))
     for rec in payload.get("recordings", []) or []:
-        if not matches(title, artist, rec.get("title", ""), _credit_name(rec.get("artist-credit"))):
+        cand_artist = _credit_name(rec.get("artist-credit"))
+        if title_only_search(title, artist):
+            if not title_matches(title, rec.get("title", "")):
+                continue
+        elif not matches(title, artist, rec.get("title", ""), cand_artist):
             continue
         candidates = []
         for rel in rec.get("releases", []) or []:
@@ -270,20 +319,37 @@ def lookup_cover(title: str, artist: str, album: str = "", fetch=None) -> Option
     title/artist are the original values; cleaning is applied only for the search.
     """
     s_title, s_artist = clean_for_search(title, artist)
-    if not normalize(s_title) or not normalize(s_artist):
+    if not normalize(s_title):
         return None
+    network_error = None
     try:
         data = lookup_itunes(s_title, s_artist, fetch)
         if data:
+            log.info("Online cover matched via iTunes for %r - %r", artist, title)
             return data
-    except Exception as exc:
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            network_error = exc
         log.info("iTunes cover lookup failed: %s", exc)
-    try:
-        data = lookup_musicbrainz(s_title, s_artist, fetch)
-        if data:
-            return data
     except Exception as exc:
-        log.info("MusicBrainz cover lookup failed: %s", exc)
+        network_error = exc
+        log.info("iTunes cover lookup failed: %s", exc)
+    if normalize(s_artist) or title_only_search(s_title, s_artist):
+        try:
+            data = lookup_musicbrainz(s_title, s_artist or s_title, fetch)
+            if data:
+                log.info("Online cover matched via MusicBrainz for %r - %r", artist, title)
+                return data
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                network_error = exc
+            log.info("MusicBrainz cover lookup failed: %s", exc)
+        except Exception as exc:
+            network_error = exc
+            log.info("MusicBrainz cover lookup failed: %s", exc)
+    if network_error is not None:
+        log.info("Online cover lookup incomplete for %r - %r: %s", artist, title, network_error)
+        raise network_error
     log.info("Online cover: no confident match for %r - %r", artist, title)
     return None
 
@@ -310,13 +376,16 @@ class CoverLookupService:
 
     def _run(self, key: str, title: str, artist: str, album: str) -> None:
         result: Optional[bytes] = None
+        failed = False
         try:
             result = self.lookup(title, artist, album)
         except Exception as exc:
+            failed = True
             log.warning("Online cover lookup failed for %r - %r: %s", artist, title, exc)
         with self._lock:
             self._pending.discard(key)
-            self._cache[key] = result
+            if not failed:
+                self._cache[key] = result
             if len(self._cache) > 100:
                 self._cache.pop(next(iter(self._cache)))
 
