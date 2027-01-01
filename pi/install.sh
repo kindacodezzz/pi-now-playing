@@ -65,6 +65,9 @@ if [ ! -f "$ETC_DIR/config.ini" ]; then
     log "Created $ETC_DIR/config.ini"
 else
     log "Keeping existing $ETC_DIR/config.ini"
+    PYTHONPATH="$SRC_DIR" python3 -c 'from settings import merge_config; import sys; merge_config(sys.argv[1], sys.argv[2])' \
+        "$SRC_DIR/config.ini" "$ETC_DIR/config.ini"
+    log "Merged missing keys into $ETC_DIR/config.ini"
 fi
 if [ -n "${DRIVER:-}" ]; then
     if [ ! -f "$ETC_DIR/.driver-set" ] || [ "${FORCE_DRIVER:-0}" = "1" ]; then

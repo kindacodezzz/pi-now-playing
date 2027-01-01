@@ -118,13 +118,29 @@ def _full_refresh_every(cfg: configparser.ConfigParser) -> int:
     return max(1, cfg.getint("refresh", "full_refresh_every"))
 
 
+def _read_ini(path: str) -> configparser.ConfigParser:
+    parser = configparser.ConfigParser()
+    try:
+        parser.read(path)
+        return parser
+    except configparser.DuplicateSectionError as exc:
+        log.warning("config %s has duplicate sections; later values win (%s)", path, exc)
+        parser = configparser.ConfigParser(strict=False)
+        parser.read(path)
+        return parser
+
+
 def load_config(path: Optional[str]) -> configparser.ConfigParser:
     cfg = configparser.ConfigParser()
     cfg.read_dict(DEFAULTS)
     file_cfg = configparser.ConfigParser()
     if path and os.path.exists(path):
-        cfg.read(path)
-        file_cfg.read(path)
+        file_cfg = _read_ini(path)
+        for section in file_cfg.sections():
+            if not cfg.has_section(section):
+                cfg.add_section(section)
+            for key, value in file_cfg.items(section):
+                cfg.set(section, key, value)
     elif path and path != DEFAULT_CONFIG:
         raise SystemExit("config file not found: %s" % path)
     cfg._file_cfg = file_cfg  # type: ignore[attr-defined]

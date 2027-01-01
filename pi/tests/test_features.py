@@ -292,6 +292,18 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(msg["duration"], 209)
         self.assertEqual(msg["source"], "Bluetooth")
 
+    def test_config_write_does_not_duplicate_display(self):
+        from settings import write_config
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "config.ini")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("[display]\ndriver = epd2in13_V4\n\n[display]\nenabled = no\n")
+            write_config(path, DisplaySettings(display_enabled=True))
+            text = open(path, encoding="utf-8").read()
+            self.assertEqual(text.count("[display]"), 1)
+            self.assertIn("enabled = yes", text)
+            self.assertIn("driver = epd2in13_V4", text)
+
     def test_clock_off(self):
         s = DisplaySettings.from_mapping({"clock": "off", "clock_after": 0})
         self.assertFalse(s.clock_enabled)

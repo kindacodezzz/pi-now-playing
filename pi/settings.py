@@ -6,6 +6,7 @@ Pi keeps them when the PC is disconnected or after a reboot.
 """
 from __future__ import annotations
 
+import configparser
 import json
 import logging
 import os
@@ -231,46 +232,131 @@ _CONFIG_KEYS = (
 )
 
 
-def write_config(path: str, settings: DisplaySettings) -> None:
-    """Update known keys in config.ini and keep the surrounding comments."""
-    if not path:
-        return
+def _section_name(line: str) -> str:
+    stripped = line.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        return stripped[1:-1].strip()
+    return ""
+
+
+def _option_key(line: str) -> str:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#") or "=" not in line:
+        return ""
+    return line.split("=", 1)[0].strip()
+
+
+def _rewrite_config(path: str, updates: dict) -> None:
+    """Rewrite config.ini, inserting missing keys into existing sections.
+
+    Duplicate sections are merged. Later values win unless updates replace them.
+    """
     try:
         with open(path, encoding="utf-8") as fh:
             lines = fh.read().splitlines()
     except OSError:
         lines = []
-    section = ""
-    seen = set()
-    out = []
-    wanted = {(sec, key): fn(settings) for sec, key, fn in _CONFIG_KEYS}
+
+    # Collect the last value of each key, and the first copy of each section.
+    sections = []
+    body = {"": []}
+    values = {}
+    seen_sections = set()
+    current = ""
     for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            section = stripped[1:-1].strip()
-            out.append(line)
+        name = _section_name(line)
+        if name:
+            current = name
+            if name not in seen_sections:
+                seen_sections.add(name)
+                sections.append(name)
+                body[name] = []
             continue
-        if "=" in line and not stripped.startswith("#"):
-            key = line.split("=", 1)[0].strip()
-            if (section, key) in wanted:
-                out.append("%s = %s" % (key, wanted[(section, key)]))
-                seen.add((section, key))
-                continue
-        out.append(line)
-    missing = [item for item in _CONFIG_KEYS if (item[0], item[1]) not in seen]
-    if missing:
+        key = _option_key(line)
+        if key:
+            value = line.split("=", 1)[1].strip()
+            values[(current, key)] = value
+            replaced = False
+            new_lines = []
+            for prev in body[current]:
+                if _option_key(prev) == key:
+                    new_lines.append("%s = %s" % (key, value))
+                    replaced = True
+                else:
+                    new_lines.append(prev)
+            if not replaced:
+                new_lines.append(line)
+            body[current] = new_lines
+            continue
+        body.setdefault(current, []).append(line)
+
+    for (sec, key), value in updates.items():
+        values[(sec, key)] = value
+        if sec not in seen_sections:
+            seen_sections.add(sec)
+            sections.append(sec)
+            body[sec] = []
+        replaced = False
+        new_body = []
+        for line in body[sec]:
+            if _option_key(line) == key:
+                new_body.append("%s = %s" % (key, value))
+                replaced = True
+            else:
+                new_body.append(line)
+        if not replaced:
+            new_body.append("%s = %s" % (key, value))
+        body[sec] = new_body
+
+    out = list(body.get("", []))
+    for name in sections:
         if out and out[-1] != "":
             out.append("")
-        current = None
-        for sec, key, fn in missing:
-            if sec != current:
-                out.append("[%s]" % sec)
-                current = sec
-            out.append("%s = %s" % (key, fn(settings)))
+        out.append("[%s]" % name)
+        out.extend(body.get(name, []))
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(out) + "\n")
+        fh.write("\n".join(out).rstrip() + "\n")
     os.replace(tmp, path)
+
+
+def write_config(path: str, settings: DisplaySettings) -> None:
+    """Update known keys in config.ini and keep the surrounding comments."""
+    if not path:
+        return
+    updates = {(sec, key): fn(settings) for sec, key, fn in _CONFIG_KEYS}
+    _rewrite_config(path, updates)
+
+
+def merge_config(template_path: str, dest_path: str) -> None:
+    """Add keys from the shipped config that the existing file does not have."""
+    template = configparser.ConfigParser(strict=False)
+    template.read(template_path)
+    existing = configparser.ConfigParser(strict=False)
+    if os.path.exists(dest_path):
+        existing.read(dest_path)
+    updates = {}
+    for section in template.sections():
+        for key, value in template.items(section):
+            if not existing.has_option(section, key):
+                updates[(section, key)] = value
+    duplicate = False
+    if os.path.exists(dest_path):
+        seen = set()
+        with open(dest_path, encoding="utf-8") as fh:
+            for line in fh:
+                name = _section_name(line)
+                if name:
+                    if name in seen:
+                        duplicate = True
+                        break
+                    seen.add(name)
+    if updates or duplicate or not os.path.exists(dest_path):
+        if not os.path.exists(dest_path):
+            updates = {(section, key): value
+                       for section in template.sections()
+                       for key, value in template.items(section)}
+        _rewrite_config(dest_path, updates)
 
 
 class SettingsStore:
