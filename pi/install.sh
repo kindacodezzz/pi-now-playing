@@ -43,9 +43,22 @@ if [ "${SKIP_APT:-0}" != "1" ] && [ -z "$ROOT" ]; then
 fi
 
 # Bluetooth receiver packages, only when asked. Safe to re-run.
-if [ "${ENABLE_BLUETOOTH:-0}" = "1" ] && [ "${SKIP_APT:-0}" != "1" ] && [ -z "$ROOT" ]; then
-    log "Installing Bluetooth receiver packages"
-    apt-get install -y --no-install-recommends bluez bluez-alsa-utils alsa-utils
+if [ "${ENABLE_BLUETOOTH:-0}" = "1" ] && [ -z "$ROOT" ]; then
+    if [ "${SKIP_APT:-0}" != "1" ]; then
+        log "Installing Bluetooth receiver packages"
+        apt-get install -y --no-install-recommends bluez bluez-alsa-utils alsa-utils
+        if [ ! -x /usr/sbin/rfkill ]; then
+            apt-get install -y --no-install-recommends rfkill
+        fi
+    fi
+    if [ -f /etc/bluetooth/main.conf ]; then
+        if grep -qE '^\s*#?\s*AutoEnable\s*=' /etc/bluetooth/main.conf; then
+            sed -i -E 's/^\s*#?\s*AutoEnable\s*=.*/AutoEnable=true/' /etc/bluetooth/main.conf
+        else
+            printf '\n[Policy]\nAutoEnable=true\n' >> /etc/bluetooth/main.conf
+        fi
+        log "Bluetooth AutoEnable=true"
+    fi
 fi
 
 # ---------------------------------------------------------------- files

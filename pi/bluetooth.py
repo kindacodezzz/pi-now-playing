@@ -77,6 +77,56 @@ def _json_prop(path: str, iface: str, name: str):
     return _unwrap(payload)
 
 
+def _unblock_rfkill() -> None:
+    rfkill = "/usr/sbin/rfkill" if os.path.exists("/usr/sbin/rfkill") else shutil.which("rfkill")
+    if rfkill:
+        _run([rfkill, "unblock", "bluetooth"])
+    root = "/sys/class/rfkill"
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return
+    for name in names:
+        base = os.path.join(root, name)
+        try:
+            kind = open(os.path.join(base, "type"), encoding="utf-8").read().strip()
+        except OSError:
+            continue
+        if kind != "bluetooth":
+            continue
+        try:
+            with open(os.path.join(base, "soft"), "w", encoding="utf-8") as fh:
+                fh.write("0\n")
+        except OSError as exc:
+            log.info("could not clear Bluetooth rfkill: %s", exc)
+
+
+def find_adapter() -> Optional[str]:
+    tree = _run(["busctl", "--system", "tree", "org.bluez"])
+    for line in tree.splitlines():
+        text = line.strip().split()[-1] if line.strip() else ""
+        if text.startswith("/org/bluez/hci") and text.count("/") == 3:
+            return text
+    return None
+
+
+def _set_adapter(path: str, name: str, signature: str, value: str) -> None:
+    _run(["busctl", "--system", "set-property", "org.bluez", path,
+          "org.bluez.Adapter1", name, signature, value])
+
+
+def _adapter_ready(path: str) -> bool:
+    powered = _json_prop(path, "org.bluez.Adapter1", "Powered")
+    discoverable = _json_prop(path, "org.bluez.Adapter1", "Discoverable")
+    pairable = _json_prop(path, "org.bluez.Adapter1", "Pairable")
+    timeout = _json_prop(path, "org.bluez.Adapter1", "DiscoverableTimeout")
+    ok = powered is True and discoverable is True and pairable is True and int(timeout or 0) == 0
+    if not ok:
+        log.error("Bluetooth adapter not ready: Powered=%s Discoverable=%s Pairable=%s DiscoverableTimeout=%s",
+                  powered, discoverable, pairable, timeout)
+    return ok
+
+
 def find_player() -> Optional[str]:
     tree = _run(["busctl", "--system", "tree", "org.bluez"])
     for line in tree.splitlines():
@@ -116,7 +166,8 @@ class BluetoothSink:
         if not shutil.which("bluetoothctl") or not shutil.which("bluealsa"):
             log.warning("Bluetooth receiver needs bluez and bluez-alsa-utils")
             return
-        self._configure_adapter()
+        if not self._configure_adapter():
+            log.error("Bluetooth receiver did not become discoverable")
         self._start_agent()
         self._spawn(["bluealsa", "-p", "a2dp-sink"])
         pcm = "default"
@@ -133,6 +184,10 @@ class BluetoothSink:
             except Exception:
                 pass
             self.agent.terminate()
+        adapter = find_adapter()
+        if adapter:
+            _set_adapter(adapter, "Discoverable", "b", "false")
+            _set_adapter(adapter, "Powered", "b", "false")
         self.procs = []
         self.agent = None
         self.enabled = False
@@ -144,7 +199,7 @@ class BluetoothSink:
         self._reconnect()
         return read_now_playing()
 
-    def _configure_adapter(self) -> None:
+    def _configure_adapter(self) -> bool:
         conf = "/etc/bluetooth/main.conf"
         try:
             text = open(conf, encoding="utf-8").read() if os.path.exists(conf) else ""
@@ -157,10 +212,24 @@ class BluetoothSink:
                 _run(["systemctl", "restart", "bluetooth"])
         except OSError as exc:
             log.info("could not set Bluetooth name: %s", exc)
-        _run(["bluetoothctl", "power", "on"])
-        _run(["bluetoothctl", "system-alias", DEVICE_NAME])
-        _run(["bluetoothctl", "discoverable", "on"])
-        _run(["bluetoothctl", "pairable", "on"])
+        _unblock_rfkill()
+        adapter = None
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            adapter = find_adapter()
+            if adapter:
+                break
+            time.sleep(0.5)
+        if not adapter:
+            log.error("Bluetooth adapter did not appear")
+            return False
+        _set_adapter(adapter, "Powered", "b", "true")
+        _set_adapter(adapter, "DiscoverableTimeout", "u", "0")
+        _set_adapter(adapter, "PairableTimeout", "u", "0")
+        _set_adapter(adapter, "Discoverable", "b", "true")
+        _set_adapter(adapter, "Pairable", "b", "true")
+        _set_adapter(adapter, "Alias", "s", DEVICE_NAME)
+        return _adapter_ready(adapter)
 
     def _start_agent(self) -> None:
         if self.agent is not None:
