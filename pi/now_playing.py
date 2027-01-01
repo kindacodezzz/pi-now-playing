@@ -697,7 +697,8 @@ def run(cfg: configparser.ConfigParser, driver_override: Optional[str] = None,
                 break
     finally:
         if app.bt.enabled:
-            app.bt.stop()
+            # Leave the adapter powered so a service restart does not drop the phone.
+            app.bt.stop(power_off=False)
         port.close()
         try:
             panel.sleep()

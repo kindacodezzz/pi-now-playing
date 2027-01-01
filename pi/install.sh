@@ -52,12 +52,52 @@ if [ "${ENABLE_BLUETOOTH:-0}" = "1" ] && [ -z "$ROOT" ]; then
         fi
     fi
     if [ -f /etc/bluetooth/main.conf ]; then
-        if grep -qE '^\s*#?\s*AutoEnable\s*=' /etc/bluetooth/main.conf; then
-            sed -i -E 's/^\s*#?\s*AutoEnable\s*=.*/AutoEnable=true/' /etc/bluetooth/main.conf
-        else
-            printf '\n[Policy]\nAutoEnable=true\n' >> /etc/bluetooth/main.conf
-        fi
-        log "Bluetooth AutoEnable=true"
+        python3 - <<'PY'
+from pathlib import Path
+path = Path("/etc/bluetooth/main.conf")
+text = path.read_text(encoding="utf-8")
+wanted = {
+    "AutoEnable": "true",
+    "JustWorksRepairing": "always",
+    "Class": "0x200414",
+    "DiscoverableTimeout": "0",
+    "PairableTimeout": "0",
+}
+lines = text.splitlines()
+if not any(line.strip() == "[General]" for line in lines):
+    lines = ["[General]"] + lines
+out = []
+section = ""
+seen = set()
+for line in lines:
+    stripped = line.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        if section == "General":
+            for key, value in wanted.items():
+                if key not in seen:
+                    out.append("%s = %s" % (key, value))
+                    seen.add(key)
+        section = stripped[1:-1].strip()
+        out.append(line)
+        continue
+    key = stripped.lstrip("#").split("=", 1)[0].strip() if "=" in stripped else ""
+    if section == "General" and key in wanted:
+        if key not in seen:
+            out.append("%s = %s" % (key, wanted[key]))
+            seen.add(key)
+        continue
+    if key == "AutoEnable":
+        out.append("AutoEnable=true")
+        continue
+    out.append(line)
+if section == "General":
+    for key, value in wanted.items():
+        if key not in seen:
+            out.append("%s = %s" % (key, value))
+path.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
+PY
+        systemctl restart bluetooth || true
+        log "Bluetooth main.conf updated for pairing"
     fi
 fi
 

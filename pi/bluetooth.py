@@ -4,14 +4,18 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
+import threading
 import time
 from typing import Optional
 
 log = logging.getLogger("now_playing.bluetooth")
 
 DEVICE_NAME = "Pi Now-Playing"
+_MAC = re.compile(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", re.IGNORECASE)
+_AUDIO_UUIDS = ("110d", "111e", "110e", "110b", "110a", "110c")
 
 
 def _run(args, timeout=8) -> str:
@@ -173,9 +177,11 @@ class BluetoothSink:
         pcm = "default"
         self._spawn(["bluealsa-aplay", "--pcm", pcm, "00:00:00:00:00:00"])
         self.enabled = True
+        self._last_reconnect = 0.0
+        self._reconnect()
         log.info("Bluetooth receiver on as %s", DEVICE_NAME)
 
-    def stop(self) -> None:
+    def stop(self, power_off: bool = True) -> None:
         for proc in self.procs:
             proc.terminate()
         if self.agent is not None:
@@ -184,10 +190,11 @@ class BluetoothSink:
             except Exception:
                 pass
             self.agent.terminate()
-        adapter = find_adapter()
-        if adapter:
-            _set_adapter(adapter, "Discoverable", "b", "false")
-            _set_adapter(adapter, "Powered", "b", "false")
+        if power_off:
+            adapter = find_adapter()
+            if adapter:
+                _set_adapter(adapter, "Discoverable", "b", "false")
+                _set_adapter(adapter, "Powered", "b", "false")
         self.procs = []
         self.agent = None
         self.enabled = False
@@ -200,18 +207,6 @@ class BluetoothSink:
         return read_now_playing()
 
     def _configure_adapter(self) -> bool:
-        conf = "/etc/bluetooth/main.conf"
-        try:
-            text = open(conf, encoding="utf-8").read() if os.path.exists(conf) else ""
-            if "Name = Pi Now-Playing" not in text:
-                if "[General]" not in text:
-                    text += "\n[General]\n"
-                text += "Name = Pi Now-Playing\nDiscoverableTimeout = 0\nPairableTimeout = 0\n"
-                with open(conf, "w", encoding="utf-8") as fh:
-                    fh.write(text)
-                _run(["systemctl", "restart", "bluetooth"])
-        except OSError as exc:
-            log.info("could not set Bluetooth name: %s", exc)
         _unblock_rfkill()
         adapter = None
         deadline = time.monotonic() + 10
@@ -223,7 +218,9 @@ class BluetoothSink:
         if not adapter:
             log.error("Bluetooth adapter did not appear")
             return False
-        _set_adapter(adapter, "Powered", "b", "true")
+        # Leave a live adapter alone so a service restart does not drop the phone.
+        if _json_prop(adapter, "org.bluez.Adapter1", "Powered") is not True:
+            _set_adapter(adapter, "Powered", "b", "true")
         _set_adapter(adapter, "DiscoverableTimeout", "u", "0")
         _set_adapter(adapter, "PairableTimeout", "u", "0")
         _set_adapter(adapter, "Discoverable", "b", "true")
@@ -236,13 +233,46 @@ class BluetoothSink:
             return
         try:
             self.agent = subprocess.Popen(
-                ["bluetoothctl"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, text=True)
+                ["bluetoothctl"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, bufsize=1)
             for cmd in ("agent NoInputNoOutput", "default-agent", "pairable on", "discoverable on"):
                 self.agent.stdin.write(cmd + "\n")
             self.agent.stdin.flush()
+            threading.Thread(target=self._agent_loop, name="bt-agent", daemon=True).start()
         except OSError as exc:
             log.warning("Bluetooth agent failed: %s", exc)
+
+    def _agent_loop(self) -> None:
+        proc = self.agent
+        if proc is None or proc.stdout is None or proc.stdin is None:
+            return
+        pending_mac = ""
+        try:
+            for line in proc.stdout:
+                text = line.strip()
+                low = text.lower()
+                found = _MAC.search(text)
+                if found:
+                    pending_mac = found.group(0)
+                authorize = "authorize service" in low or "authorize" in low and "yes/no" in low
+                confirm = "confirm passkey" in low or "accept pairing" in low
+                if authorize or confirm or low.endswith("(yes/no):") or "[agent]" in low and "yes/no" in low:
+                    proc.stdin.write("yes\n")
+                    proc.stdin.flush()
+                    log.info("Bluetooth agent answered yes: %s", text)
+                if pending_mac and ("paired: yes" in low or "pairing successful" in low
+                                    or "authorize service" in low):
+                    _run(["bluetoothctl", "trust", pending_mac])
+                    self._remember(pending_mac)
+        except Exception as exc:
+            log.info("Bluetooth agent stopped: %s", exc)
+
+    def _remember(self, mac: str) -> None:
+        try:
+            with open(os.path.join(self.state_dir, "bt-last.txt"), "w", encoding="utf-8") as fh:
+                fh.write(mac + "\n")
+        except OSError:
+            pass
 
     def _spawn(self, args) -> None:
         try:
@@ -260,11 +290,8 @@ class BluetoothSink:
         for line in devices.splitlines():
             parts = line.split()
             if len(parts) >= 2 and parts[0] == "Device":
-                try:
-                    with open(path, "w", encoding="utf-8") as fh:
-                        fh.write(parts[1] + "\n")
-                except OSError:
-                    pass
+                _run(["bluetoothctl", "trust", parts[1]])
+                self._remember(parts[1])
                 return
         try:
             mac = open(path, encoding="utf-8").read().strip()
