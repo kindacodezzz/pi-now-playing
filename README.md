@@ -66,6 +66,26 @@ Lyrics mode is off by default. When it is on and synced lyrics are found, the cu
 
 The screen does not show the source app name or the album title. Those values are still sent in the protocol, but the Pi does not draw them.
 
+### Control from your phone
+
+The Pi serves a control page at `http://pinowplaying.local/` with the same display options as the Windows window, plus display on/off and the Bluetooth receiver. There is no PIN.
+
+On an iPhone, turn on Personal Hotspot and turn **Maximize Compatibility** on. The Pi Zero 2 W only joins 2.4 GHz networks. Open the page in Safari, tap Share, then **Add to Home Screen**.
+
+After boot the e-paper shows the Pi IP address for about 10 seconds. If `pinowplaying.local` does not open, type that address, adding `:8080` if the page is not on port 80.
+
+The Pi keeps these settings in `/etc/pi-now-playing/config.ini`, so the page works with no PC attached. When the PC is connected, the newest change from the phone or the Windows window wins, and the Windows window picks up phone changes.
+
+#### Car / Bluetooth receiver
+
+Turn on **Bluetooth receiver** on the phone page, or set `enabled = yes` under `[bluetooth]` in the Pi config. Pair the phone with **Pi Now-Playing**. No PIN is required, and the Pi reconnects to the last phone.
+
+Plug a USB audio adapter into the Pi and run a 3.5 mm AUX cable from the adapter to the car. The Pi plays the phone audio through that adapter. Song title, artist, progress, covers, and lyrics show on the e-paper when no PC is connected. A connected PC still wins.
+
+The Zero 2 W shares one radio for Wi-Fi and Bluetooth, so hotspot lookups and Bluetooth audio can interfere with each other. With no internet, the screen shows the song text only.
+
+Install the Bluetooth packages once with `sudo ENABLE_BLUETOOTH=1 ./install.sh`.
+
 ### Which players work?
 
 The Windows companion reads the Windows media session (the same information Windows uses for its media overlay). YouTube and Amazon Music in a browser are the main targets. Other apps that publish media info to Windows, such as Spotify or VLC, can work too. If a player does not share its title and artist with Windows, the screen shows **Nothing playing**. Amazon Music for Windows has been reported to share limited info.

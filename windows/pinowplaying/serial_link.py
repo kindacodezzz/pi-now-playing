@@ -233,16 +233,26 @@ class PiLink:
             self._next_attempt = 0.0
             return False
 
-    def poll(self) -> None:
-        """Detect unplug (read errors) and drain any incoming bytes."""
+    def poll(self) -> list:
+        """Detect unplug and return any complete JSON lines from the Pi."""
+        messages = []
         if not self.connected:
-            return
+            return messages
         try:
             waiting = getattr(self.ser, "in_waiting", 0) or 0
             if waiting:
-                self.ser.read(min(waiting, MAX_LINE))
+                self._rx.extend(self.ser.read(min(waiting, MAX_LINE)))
+            while b"\n" in self._rx:
+                line, _, rest = self._rx.partition(b"\n")
+                self._rx = bytearray(rest)
+                obj = parse_line(line)
+                if obj:
+                    messages.append(obj)
+            if len(self._rx) > MAX_LINE:
+                self._rx.clear()
             # On Windows a removed USB CDC device makes reads fail; some drivers
             # only report it on the next write, which the heartbeat covers.
         except Exception as exc:
             self.disconnect(f"read failed: {exc}")
             self._next_attempt = 0.0
+        return messages

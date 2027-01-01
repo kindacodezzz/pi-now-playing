@@ -42,12 +42,19 @@ if [ "${SKIP_APT:-0}" != "1" ] && [ -z "$ROOT" ]; then
     apt-get install -y --no-install-recommends python3-rpi-lgpio || true
 fi
 
+# Bluetooth receiver packages, only when asked. Safe to re-run.
+if [ "${ENABLE_BLUETOOTH:-0}" = "1" ] && [ "${SKIP_APT:-0}" != "1" ] && [ -z "$ROOT" ]; then
+    log "Installing Bluetooth receiver packages"
+    apt-get install -y --no-install-recommends bluez bluez-alsa-utils alsa-utils
+fi
+
 # ---------------------------------------------------------------- files
 log "Installing application to $APP_DIR"
 mkdir -p "$APP_DIR" "$ETC_DIR" "$UNIT_DIR"
 install -m 0644 "$SRC_DIR/now_playing.py" "$SRC_DIR/protocol.py" "$SRC_DIR/renderer.py" \
     "$SRC_DIR/display.py" "$SRC_DIR/preview.py" "$SRC_DIR/progress.py" "$SRC_DIR/clock.py" \
-    "$SRC_DIR/settings.py" "$APP_DIR/"
+    "$SRC_DIR/settings.py" "$SRC_DIR/web.py" "$SRC_DIR/bluetooth.py" \
+    "$SRC_DIR/coverlookup.py" "$SRC_DIR/lyrics.py" "$APP_DIR/"
 mkdir -p "$ROOT/var/lib/pi-now-playing"
 install -m 0755 "$SRC_DIR/usb-gadget.sh" "$APP_DIR/usb-gadget.sh"
 install -m 0644 "$SRC_DIR/pi-now-playing.service" "$UNIT_DIR/pi-now-playing.service"

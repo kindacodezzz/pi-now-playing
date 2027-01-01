@@ -280,6 +280,18 @@ class SettingsTests(unittest.TestCase):
             self.assertFalse(again.settings.paused_counts_as_idle)
             self.assertEqual(again.settings.update_seconds, 15)
 
+    def test_phone_fields_and_avrcp(self):
+        from bluetooth import parse_avrcp
+        s = DisplaySettings.from_mapping({"display": False, "bluetooth": True, "lyrics_lead_ms": 750})
+        self.assertFalse(s.display_enabled)
+        self.assertTrue(s.bluetooth)
+        self.assertEqual(s.lyrics_lead_ms, 750)
+        msg = parse_avrcp({"Title": "Kiss Me More", "Artist": "Doja Cat", "Duration": 209000},
+                          "playing", 15000)
+        self.assertEqual(msg["position"], 15)
+        self.assertEqual(msg["duration"], 209)
+        self.assertEqual(msg["source"], "Bluetooth")
+
     def test_clock_off(self):
         s = DisplaySettings.from_mapping({"clock": "off", "clock_after": 0})
         self.assertFalse(s.clock_enabled)
