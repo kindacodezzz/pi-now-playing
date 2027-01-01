@@ -6,6 +6,7 @@ Pi keeps them when the PC is disconnected or after a reboot.
 """
 from __future__ import annotations
 
+import configparser
 import json
 import logging
 import os
@@ -91,6 +92,10 @@ class DisplaySettings:
     return_full: bool = True
     when_unsynced: str = "dashes"  # dashes | hide
     lyrics: bool = False
+    lyrics_lead_ms: int = 500
+    display_enabled: bool = True
+    bluetooth: bool = False
+    updated_at: int = 0
 
     def normalized(self) -> "DisplaySettings":
         layout = _choice(self.layout, LAYOUTS, "side")
@@ -117,6 +122,10 @@ class DisplaySettings:
             return_full=bool(self.return_full),
             when_unsynced=unsynced,
             lyrics=bool(self.lyrics),
+            lyrics_lead_ms=min(2000, max(0, _int(self.lyrics_lead_ms, 500, 0, 2000))),
+            display_enabled=bool(self.display_enabled),
+            bluetooth=bool(self.bluetooth),
+            updated_at=max(0, _int(self.updated_at, 0)),
         )
 
     def to_dict(self) -> dict:
@@ -160,6 +169,11 @@ class DisplaySettings:
             when_unsynced=_choice(data.get("when_unsynced", cur.when_unsynced), ("dashes", "hide"),
                                   cur.when_unsynced),
             lyrics=_yes(data.get("lyrics", cur.lyrics), cur.lyrics),
+            lyrics_lead_ms=_int(data.get("lyrics_lead_ms", cur.lyrics_lead_ms), cur.lyrics_lead_ms, 0, 2000),
+            display_enabled=_yes(data.get("display", data.get("display_enabled", cur.display_enabled)),
+                                 cur.display_enabled),
+            bluetooth=_yes(data.get("bluetooth", cur.bluetooth), cur.bluetooth),
+            updated_at=_int(data.get("updated_at", cur.updated_at), cur.updated_at),
         ).normalized()
 
 
@@ -194,13 +208,162 @@ def from_config(cfg) -> DisplaySettings:
         return_full=_yes(get("clock", "return_full", "yes"), True),
         when_unsynced=get("clock", "when_unsynced", "dashes") or "dashes",
         lyrics=_yes(get("lyrics", "enabled", "no"), False),
+        lyrics_lead_ms=_int(get("lyrics", "lead_ms", "500"), 500, 0, 2000),
+        display_enabled=_yes(get("display", "enabled", "yes"), True),
+        bluetooth=_yes(get("bluetooth", "enabled", "no"), False),
+        updated_at=_int(get("settings", "updated_at", "0"), 0),
     ).normalized()
 
 
+_CONFIG_KEYS = (
+    ("display", "enabled", lambda s: "yes" if s.display_enabled else "no"),
+    ("progress", "enabled", lambda s: "yes" if s.progress_enabled else "no"),
+    ("progress", "layout", lambda s: s.layout),
+    ("progress", "update_seconds", lambda s: str(s.update_seconds)),
+    ("clock", "enabled", lambda s: "yes" if s.clock_enabled else "no"),
+    ("clock", "after_seconds", lambda s: str(s.clock_after_seconds)),
+    ("clock", "paused_counts_as_idle", lambda s: "yes" if s.paused_counts_as_idle else "no"),
+    ("clock", "style", lambda s: s.clock_style),
+    ("clock", "format", lambda s: str(s.clock_format)),
+    ("lyrics", "enabled", lambda s: "yes" if s.lyrics else "no"),
+    ("lyrics", "lead_ms", lambda s: str(s.lyrics_lead_ms)),
+    ("bluetooth", "enabled", lambda s: "yes" if s.bluetooth else "no"),
+    ("settings", "updated_at", lambda s: str(s.updated_at)),
+)
+
+
+def _section_name(line: str) -> str:
+    stripped = line.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        return stripped[1:-1].strip()
+    return ""
+
+
+def _option_key(line: str) -> str:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#") or "=" not in line:
+        return ""
+    return line.split("=", 1)[0].strip()
+
+
+def _rewrite_config(path: str, updates: dict) -> None:
+    """Rewrite config.ini, inserting missing keys into existing sections.
+
+    Duplicate sections are merged. Later values win unless updates replace them.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        lines = []
+
+    # Collect the last value of each key, and the first copy of each section.
+    sections = []
+    body = {"": []}
+    values = {}
+    seen_sections = set()
+    current = ""
+    for line in lines:
+        name = _section_name(line)
+        if name:
+            current = name
+            if name not in seen_sections:
+                seen_sections.add(name)
+                sections.append(name)
+                body[name] = []
+            continue
+        key = _option_key(line)
+        if key:
+            value = line.split("=", 1)[1].strip()
+            values[(current, key)] = value
+            replaced = False
+            new_lines = []
+            for prev in body[current]:
+                if _option_key(prev) == key:
+                    new_lines.append("%s = %s" % (key, value))
+                    replaced = True
+                else:
+                    new_lines.append(prev)
+            if not replaced:
+                new_lines.append(line)
+            body[current] = new_lines
+            continue
+        body.setdefault(current, []).append(line)
+
+    for (sec, key), value in updates.items():
+        values[(sec, key)] = value
+        if sec not in seen_sections:
+            seen_sections.add(sec)
+            sections.append(sec)
+            body[sec] = []
+        replaced = False
+        new_body = []
+        for line in body[sec]:
+            if _option_key(line) == key:
+                new_body.append("%s = %s" % (key, value))
+                replaced = True
+            else:
+                new_body.append(line)
+        if not replaced:
+            new_body.append("%s = %s" % (key, value))
+        body[sec] = new_body
+
+    out = list(body.get("", []))
+    for name in sections:
+        if out and out[-1] != "":
+            out.append("")
+        out.append("[%s]" % name)
+        out.extend(body.get(name, []))
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out).rstrip() + "\n")
+    os.replace(tmp, path)
+
+
+def write_config(path: str, settings: DisplaySettings) -> None:
+    """Update known keys in config.ini and keep the surrounding comments."""
+    if not path:
+        return
+    updates = {(sec, key): fn(settings) for sec, key, fn in _CONFIG_KEYS}
+    _rewrite_config(path, updates)
+
+
+def merge_config(template_path: str, dest_path: str) -> None:
+    """Add keys from the shipped config that the existing file does not have."""
+    template = configparser.ConfigParser(strict=False)
+    template.read(template_path)
+    existing = configparser.ConfigParser(strict=False)
+    if os.path.exists(dest_path):
+        existing.read(dest_path)
+    updates = {}
+    for section in template.sections():
+        for key, value in template.items(section):
+            if not existing.has_option(section, key):
+                updates[(section, key)] = value
+    duplicate = False
+    if os.path.exists(dest_path):
+        seen = set()
+        with open(dest_path, encoding="utf-8") as fh:
+            for line in fh:
+                name = _section_name(line)
+                if name:
+                    if name in seen:
+                        duplicate = True
+                        break
+                    seen.add(name)
+    if updates or duplicate or not os.path.exists(dest_path):
+        if not os.path.exists(dest_path):
+            updates = {(section, key): value
+                       for section in template.sections()
+                       for key, value in template.items(section)}
+        _rewrite_config(dest_path, updates)
+
+
 class SettingsStore:
-    def __init__(self, state_dir: str, defaults: DisplaySettings):
+    def __init__(self, state_dir: str, defaults: DisplaySettings, config_path: str = ""):
         self.state_dir = state_dir
         self.path = os.path.join(state_dir, "settings.json")
+        self.config_path = config_path
         self.settings = defaults.normalized()
         self._load()
 
@@ -228,16 +391,43 @@ class SettingsStore:
             os.replace(tmp, self.path)
         except OSError as exc:
             log.warning("could not save display settings: %s", exc)
+        if self.config_path:
+            try:
+                write_config(self.config_path, self.settings)
+            except OSError as exc:
+                log.warning("could not save %s: %s", self.config_path, exc)
 
-    def apply_message(self, data: dict) -> DisplaySettings:
+    def apply_message(self, data: dict, stamp: bool = False) -> DisplaySettings:
         incoming = dict(data)
         if "update_seconds" not in incoming and "bar_interval" not in incoming:
             incoming["update_seconds"] = self.settings.update_seconds
         elif "bar_interval" in incoming and "update_seconds" not in incoming:
             incoming["update_seconds"] = incoming.get("bar_interval")
+        if stamp and "updated_at" not in incoming:
+            import time
+            incoming["updated_at"] = int(time.time())
         self.settings = DisplaySettings.from_mapping(incoming, self.settings)
         self.save()
         log.info("display settings updated: layout=%s clock=%s after=%s style=%s format=%s",
                  self.settings.layout, self.settings.clock_enabled, self.settings.clock_after_seconds,
                  self.settings.clock_style, self.settings.clock_format)
         return self.settings
+
+    def to_message(self) -> dict:
+        s = self.settings
+        return {
+            "type": "settings",
+            "v": 1,
+            "layout": s.layout,
+            "clock": "on" if s.clock_enabled else "off",
+            "clock_after": s.clock_after_seconds if s.clock_enabled else 0,
+            "clock_style": s.clock_style,
+            "clock_format": s.clock_format,
+            "paused_idle": s.paused_counts_as_idle,
+            "update_seconds": s.update_seconds,
+            "lyrics": s.lyrics,
+            "lyrics_lead_ms": s.lyrics_lead_ms,
+            "display": s.display_enabled,
+            "bluetooth": s.bluetooth,
+            "updated_at": s.updated_at,
+        }

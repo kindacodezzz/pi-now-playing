@@ -547,6 +547,11 @@ def render(state: ScreenState, width: int = 250, height: int = 122, palette: str
         else:
             _draw_clock_split(img, state)
         return img.convert("RGB")
+    if state.mode == "ip":
+        _message(img, state.title or "No Wi-Fi", "Open pinowplaying.local")
+        return img.convert("RGB")
+    if state.mode == "off":
+        return img.convert("RGB")
     if state.mode == "waiting":
         _message(img, "Waiting for PC",
                  "Connect the PC app over USB" if not state.linked else "Waiting for playback info")

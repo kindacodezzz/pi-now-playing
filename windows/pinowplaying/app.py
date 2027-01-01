@@ -216,7 +216,8 @@ class Companion:
             self.artwork.on_connected()
             self._need_hello_extras = True
             self._settings_sent = None
-        self.link.poll()
+        for msg in self.link.poll() or []:
+            self._apply_pi_settings(msg)
 
         if self.link.connected:
             now = time.monotonic()
@@ -250,6 +251,52 @@ class Companion:
                     log.debug("Sent display settings")
                 self._need_hello_extras = False
             self._send_lyric(now)
+
+    def _apply_pi_settings(self, msg: dict) -> None:
+        if not isinstance(msg, dict) or msg.get("type") != "settings":
+            return
+        try:
+            theirs = int(msg.get("updated_at") or 0)
+        except (TypeError, ValueError):
+            theirs = 0
+        if theirs <= self.display_settings.updated_at:
+            return
+        from .settings import DisplaySettings, save_display_settings
+        current = self.display_settings
+        layout = msg.get("layout", current.layout)
+        after = msg.get("clock_after", current.clock_after)
+        try:
+            after = int(after)
+        except (TypeError, ValueError):
+            after = current.clock_after
+        if str(msg.get("clock", "on")).lower() in ("off", "0", "false", "no"):
+            after = 0
+        lead = msg.get("lyrics_lead_ms", current.lyrics_lead_ms)
+        try:
+            lead = int(lead)
+        except (TypeError, ValueError):
+            lead = current.lyrics_lead_ms
+        updated = DisplaySettings(
+            layout=layout,
+            clock_after=after,
+            clock_style=msg.get("clock_style", current.clock_style),
+            clock_format=msg.get("clock_format", current.clock_format),
+            paused_idle=bool(msg.get("paused_idle", current.paused_idle)),
+            send_time=current.send_time,
+            update_seconds=msg.get("update_seconds", current.update_seconds),
+            lyrics=bool(msg.get("lyrics", current.lyrics)),
+            lyrics_lead_ms=lead,
+            updated_at=theirs,
+        ).normalized()
+        try:
+            save_display_settings(self.config_path, updated, stamp=False)
+        except OSError as exc:
+            log.warning("Could not save settings from the Pi: %s", exc)
+            return
+        self.display_settings = updated
+        self._settings_mtime = config_mtime(self.config_path)
+        self._settings_sent = updated
+        log.info("Applied display settings from the Pi")
 
     def _reload_settings_if_changed(self) -> None:
         mtime = config_mtime(self.config_path)

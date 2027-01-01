@@ -272,6 +272,34 @@ def _run_win32(base: Path) -> int:
         sel = int(send_message(user32, hwnd, CB_GETCURSEL, 0, 0))
         return 0 if sel == CB_ERR else sel
 
+    def reload_if_changed() -> None:
+        from .settings import config_mtime
+        path = base / "config.ini"
+        mtime = config_mtime(path)
+        if mtime == state.get("settings_mtime"):
+            return
+        state["settings_mtime"] = mtime
+        settings = load_display_settings(path)
+        for ctrl, pairs, value in (
+            (IDC_LAYOUT, LAYOUT_LABELS, settings.layout),
+            (IDC_BAR, BAR_LABELS, settings.update_seconds),
+            (IDC_DELAY, DELAY_LABELS, settings.clock_after),
+            (IDC_STYLE, STYLE_LABELS, settings.clock_style),
+            (IDC_FORMAT, FORMAT_LABELS, settings.clock_format),
+            (IDC_LEAD, LEAD_LABELS, min(LEAD_LABELS, key=lambda item: abs(item[0] - settings.lyrics_lead_ms))[0]),
+        ):
+            hwnd = user32.GetDlgItem(state["hwnd"], ctrl)
+            if hwnd:
+                send_message(user32, hwnd, CB_SETCURSEL, _index_of(pairs, value), 0)
+        paused = user32.GetDlgItem(state["hwnd"], IDC_PAUSED)
+        if paused:
+            send_message(user32, paused, BM_SETCHECK,
+                         BST_CHECKED if settings.paused_idle else BST_UNCHECKED, 0)
+        lyrics = user32.GetDlgItem(state["hwnd"], IDC_LYRICS)
+        if lyrics:
+            send_message(user32, lyrics, BM_SETCHECK,
+                         BST_CHECKED if settings.lyrics else BST_UNCHECKED, 0)
+
     def refresh_status() -> None:
         running = toggle.instance_running()
         off = toggle.is_switched_off(base)
@@ -387,6 +415,7 @@ def _run_win32(base: Path) -> int:
             send_message(user32, lyrics, BM_SETCHECK,
                          BST_CHECKED if settings.lyrics else BST_UNCHECKED, 0)
         refresh_status()
+        state["settings_mtime"] = None
 
     @WNDPROC
     def wndproc(hwnd, msg, wparam, lparam):
@@ -405,6 +434,7 @@ def _run_win32(base: Path) -> int:
                     return 0
             elif msg == WM_TIMER:
                 refresh_status()
+                reload_if_changed()
                 return 0
             elif msg == WM_CLOSE:
                 user32.DestroyWindow(hwnd)

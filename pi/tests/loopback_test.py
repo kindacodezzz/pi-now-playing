@@ -41,7 +41,11 @@ def main():
         os.write(master, b'{"type":"hello"}\n')
         r, _, _ = select.select([master], [], [], 3)
         reply = os.read(master, 1024) if r else b""
-        check("hello reply", reply == b'{"type":"hello","device":"pi-now-playing","v":1}\n')
+        check("hello reply", reply.startswith(b'{"type":"hello","device":"pi-now-playing","v":1}\n'))
+        time.sleep(0.3)
+        r, _, _ = select.select([master], [], [], 0)
+        if r:
+            os.read(master, 4096)
         time.sleep(0.5)
         n0 = len(refreshes(sim))
 
@@ -118,7 +122,8 @@ def main():
         os.write(master, b'\"hello\"}\n')
         r, _, _ = select.select([master], [], [], 3)
         reply = os.read(master, 1024) if r else b""
-        check("split hello after garbage still answered", reply == b'{"type":"hello","device":"pi-now-playing","v":1}\n')
+        check("split hello after garbage still answered",
+              b'{"type":"hello","device":"pi-now-playing","v":1}\n' in reply)
     finally:
         proc.terminate()
         out = proc.communicate(timeout=10)[0].decode(errors="replace")

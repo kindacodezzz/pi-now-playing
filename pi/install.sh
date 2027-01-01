@@ -42,12 +42,72 @@ if [ "${SKIP_APT:-0}" != "1" ] && [ -z "$ROOT" ]; then
     apt-get install -y --no-install-recommends python3-rpi-lgpio || true
 fi
 
+# Bluetooth receiver packages, only when asked. Safe to re-run.
+if [ "${ENABLE_BLUETOOTH:-0}" = "1" ] && [ -z "$ROOT" ]; then
+    if [ "${SKIP_APT:-0}" != "1" ]; then
+        log "Installing Bluetooth receiver packages"
+        apt-get install -y --no-install-recommends bluez bluez-alsa-utils alsa-utils
+        if [ ! -x /usr/sbin/rfkill ]; then
+            apt-get install -y --no-install-recommends rfkill
+        fi
+    fi
+    if [ -f /etc/bluetooth/main.conf ]; then
+        python3 - <<'PY'
+from pathlib import Path
+path = Path("/etc/bluetooth/main.conf")
+text = path.read_text(encoding="utf-8")
+wanted = {
+    "AutoEnable": "true",
+    "JustWorksRepairing": "always",
+    "Class": "0x200414",
+    "DiscoverableTimeout": "0",
+    "PairableTimeout": "0",
+}
+lines = text.splitlines()
+if not any(line.strip() == "[General]" for line in lines):
+    lines = ["[General]"] + lines
+out = []
+section = ""
+seen = set()
+for line in lines:
+    stripped = line.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        if section == "General":
+            for key, value in wanted.items():
+                if key not in seen:
+                    out.append("%s = %s" % (key, value))
+                    seen.add(key)
+        section = stripped[1:-1].strip()
+        out.append(line)
+        continue
+    key = stripped.lstrip("#").split("=", 1)[0].strip() if "=" in stripped else ""
+    if section == "General" and key in wanted:
+        if key not in seen:
+            out.append("%s = %s" % (key, wanted[key]))
+            seen.add(key)
+        continue
+    if key == "AutoEnable":
+        out.append("AutoEnable=true")
+        continue
+    out.append(line)
+if section == "General":
+    for key, value in wanted.items():
+        if key not in seen:
+            out.append("%s = %s" % (key, value))
+path.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
+PY
+        systemctl restart bluetooth || true
+        log "Bluetooth main.conf updated for pairing"
+    fi
+fi
+
 # ---------------------------------------------------------------- files
 log "Installing application to $APP_DIR"
 mkdir -p "$APP_DIR" "$ETC_DIR" "$UNIT_DIR"
 install -m 0644 "$SRC_DIR/now_playing.py" "$SRC_DIR/protocol.py" "$SRC_DIR/renderer.py" \
     "$SRC_DIR/display.py" "$SRC_DIR/preview.py" "$SRC_DIR/progress.py" "$SRC_DIR/clock.py" \
-    "$SRC_DIR/settings.py" "$APP_DIR/"
+    "$SRC_DIR/settings.py" "$SRC_DIR/web.py" "$SRC_DIR/bluetooth.py" \
+    "$SRC_DIR/coverlookup.py" "$SRC_DIR/lyrics.py" "$APP_DIR/"
 mkdir -p "$ROOT/var/lib/pi-now-playing"
 install -m 0755 "$SRC_DIR/usb-gadget.sh" "$APP_DIR/usb-gadget.sh"
 install -m 0644 "$SRC_DIR/pi-now-playing.service" "$UNIT_DIR/pi-now-playing.service"
@@ -58,6 +118,9 @@ if [ ! -f "$ETC_DIR/config.ini" ]; then
     log "Created $ETC_DIR/config.ini"
 else
     log "Keeping existing $ETC_DIR/config.ini"
+    PYTHONPATH="$SRC_DIR" python3 -c 'from settings import merge_config; import sys; merge_config(sys.argv[1], sys.argv[2])' \
+        "$SRC_DIR/config.ini" "$ETC_DIR/config.ini"
+    log "Merged missing keys into $ETC_DIR/config.ini"
 fi
 if [ -n "${DRIVER:-}" ]; then
     if [ ! -f "$ETC_DIR/.driver-set" ] || [ "${FORCE_DRIVER:-0}" = "1" ]; then

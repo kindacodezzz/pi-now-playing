@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import configparser
 import errno
+import json
 import logging
 import os
 import select
@@ -27,6 +28,10 @@ from renderer import only_region_changed, progress_region, render  # noqa: E402
 from progress import estimate_position, is_seek, show_progress  # noqa: E402
 from clock import Clock, format_clock  # noqa: E402
 from settings import SettingsStore, from_config as settings_from_config  # noqa: E402
+from web import ControlServer, local_ip  # noqa: E402
+from bluetooth import BluetoothSink  # noqa: E402
+from coverlookup import lookup_cover  # noqa: E402
+from lyrics import LyricsCache, line_at  # noqa: E402
 import display as display_mod  # noqa: E402
 
 log = logging.getLogger("now_playing")
@@ -77,6 +82,10 @@ DEFAULTS = {
     },
     "lyrics": {
         "enabled": "no",
+        "lead_ms": "500",
+    },
+    "bluetooth": {
+        "enabled": "no",
     },
 }
 
@@ -109,13 +118,29 @@ def _full_refresh_every(cfg: configparser.ConfigParser) -> int:
     return max(1, cfg.getint("refresh", "full_refresh_every"))
 
 
+def _read_ini(path: str) -> configparser.ConfigParser:
+    parser = configparser.ConfigParser()
+    try:
+        parser.read(path)
+        return parser
+    except configparser.DuplicateSectionError as exc:
+        log.warning("config %s has duplicate sections; later values win (%s)", path, exc)
+        parser = configparser.ConfigParser(strict=False)
+        parser.read(path)
+        return parser
+
+
 def load_config(path: Optional[str]) -> configparser.ConfigParser:
     cfg = configparser.ConfigParser()
     cfg.read_dict(DEFAULTS)
     file_cfg = configparser.ConfigParser()
     if path and os.path.exists(path):
-        cfg.read(path)
-        file_cfg.read(path)
+        file_cfg = _read_ini(path)
+        for section in file_cfg.sections():
+            if not cfg.has_section(section):
+                cfg.add_section(section)
+            for key, value in file_cfg.items(section):
+                cfg.set(section, key, value)
     elif path and path != DEFAULT_CONFIG:
         raise SystemExit("config file not found: %s" % path)
     cfg._file_cfg = file_cfg  # type: ignore[attr-defined]
@@ -206,7 +231,8 @@ class SerialPort:
 # ------------------------------------------------------------------ app
 
 class App:
-    def __init__(self, cfg: configparser.ConfigParser, panel: display_mod.Panel):
+    def __init__(self, cfg: configparser.ConfigParser, panel: display_mod.Panel,
+                 config_path: str = ""):
         self.cfg = cfg
         self.panel = panel
         self.session = Session(timeout=cfg.getfloat("timing", "disconnect_seconds"))
@@ -220,7 +246,16 @@ class App:
         self.panel_asleep_for_idle = False
         self.refresh_count = 0
         self.state_dir = _state_dir(cfg)
-        self.store = SettingsStore(self.state_dir, settings_from_config(cfg))
+        self.config_path = config_path
+        self.store = SettingsStore(self.state_dir, settings_from_config(cfg), config_path)
+        self.report_settings = False
+        self.bt = BluetoothSink(self.state_dir)
+        self.covers = {}
+        self.cover_pending = set()
+        self.lyrics_cache = LyricsCache()
+        self.bt_key = ""
+        self.web = None
+        self.last_pc_rx: Optional[float] = None
         offset_raw = cfg.get("clock", "timezone_offset_minutes", fallback="").strip()
         config_offset = int(offset_raw) if offset_raw.lstrip("-").isdigit() else None
         self.clock = Clock(self.state_dir, config_offset=config_offset, set_clock=True)
@@ -245,6 +280,8 @@ class App:
         self.last_lyric_line = ""
 
     def handle_bytes(self, data: bytes, now: float, port: Optional[SerialPort]) -> None:
+        if data:
+            self.last_pc_rx = now
         for line in self.lines.feed(data):
             prev_est = None
             np = self.session.now_playing
@@ -260,9 +297,20 @@ class App:
                 self.clock.apply_pc_time(t.unix, t.utc_offset, now_mono=now)
                 self.session.last_time = None
             if self.session.last_settings is not None:
-                self.store.apply_message(self.session.last_settings)
+                incoming = self.session.last_settings
                 self.session.last_settings = None
-                self.force_redraw = True
+                theirs = incoming.get("updated_at")
+                try:
+                    theirs = int(theirs) if theirs is not None else 0
+                except (TypeError, ValueError):
+                    theirs = 0
+                if theirs < self.store.settings.updated_at:
+                    self.report_settings = True
+                else:
+                    self.store.apply_message(incoming, stamp=not theirs)
+                    self.force_redraw = True
+                    self.report_settings = True
+                    self.bt.set_enabled(self.store.settings.bluetooth)
             np = self.session.now_playing
             if np is not None and self.session.now_playing_rx == now:
                 if is_seek(prev_est, np.position):
@@ -272,8 +320,23 @@ class App:
             if reply and port is not None:
                 if port.write(reply):
                     log.info("handshake: replied to hello")
+                    self._send_settings(port)
                 else:
                     log.warning("failed to send hello reply")
+
+    def _send_settings(self, port: Optional[SerialPort]) -> None:
+        if port is None:
+            return
+        line = (json.dumps(self.store.to_message(), separators=(",", ":")) + "\n").encode("utf-8")
+        if port.write(line):
+            self.report_settings = False
+
+    def apply_phone_settings(self, data: dict) -> dict:
+        self.store.apply_message(data, stamp=True)
+        self.force_redraw = True
+        self.report_settings = True
+        self.bt.set_enabled(self.store.settings.bluetooth)
+        return self.store.to_message()
 
     def _kind_for(self, media_mode: str, now: float) -> str:
         settings = self.store.settings
@@ -342,7 +405,23 @@ class App:
 
     def update_display(self, now: float) -> None:
         self.session.tick(now)
+        if not self.store.settings.display_enabled:
+            from protocol import ScreenState
+            state = ScreenState(mode="off")
+            img = render(state, self.panel.size[0], self.panel.size[1], palette=self.panel.palette)
+            data = img.tobytes()
+            if data != self.last_image_bytes:
+                self.panel.show(img, force_full=True)
+                self.last_image_bytes = data
+                self.last_kind = "off"
+            return
+        pc_live = (self.last_pc_rx is not None
+                   and now - self.last_pc_rx < self.session.timeout)
+        if not pc_live:
+            self._poll_bluetooth(now)
         media = self.session.screen_state()
+        if self.session.now_playing and self.session.now_playing.source == "Bluetooth":
+            media = self._bt_media(media, now)
         kind = self._kind_for(media.mode, now)
         pending = self.session.artwork_pending() and kind == "song"
 
@@ -444,6 +523,63 @@ class App:
             self.last_track_key = state.key
         self._maybe_sleep(kind)
 
+    def _poll_bluetooth(self, now: float) -> None:
+        if not self.store.settings.bluetooth:
+            return
+        msg = self.bt.poll()
+        if not msg:
+            return
+        import json
+        self.session.on_line(json.dumps(msg).encode("utf-8"), now)
+        key = "%s|%s" % (msg["title"], msg["artist"])
+        if key != self.bt_key:
+            self.bt_key = key
+            self._request_cover(key, msg["title"], msg["artist"], msg.get("album") or "")
+            if self.store.settings.lyrics:
+                self.lyrics_cache.request(key, msg["title"], msg["artist"], msg.get("album") or "",
+                                          msg.get("duration"))
+        art = self.covers.get(key)
+        if art is not None:
+            self.session.artwork_key = key
+            self.session.artwork_image = art
+            self.session.artwork_known = True
+        elif key not in self.cover_pending:
+            self.session.artwork_key = key
+            self.session.artwork_image = None
+            self.session.artwork_known = True
+
+    def _request_cover(self, key, title, artist, album) -> None:
+        if key in self.covers or key in self.cover_pending:
+            return
+        self.cover_pending.add(key)
+
+        def run():
+            image = None
+            try:
+                raw = lookup_cover(title, artist, album)
+                if raw:
+                    from PIL import Image
+                    import io
+                    image = Image.open(io.BytesIO(raw)).convert("RGB")
+            except Exception as exc:
+                log.info("Bluetooth cover lookup failed: %s", exc)
+            self.covers[key] = image
+            self.cover_pending.discard(key)
+
+        import threading
+        threading.Thread(target=run, name="bt-cover", daemon=True).start()
+
+    def _bt_media(self, media, now: float):
+        if not self.store.settings.lyrics or media.mode not in ("playing", "paused"):
+            return media
+        lines = self.lyrics_cache.lines(media.key)
+        if not lines:
+            return media
+        pos = media.position if media.position is not None else 0
+        lead = self.store.settings.lyrics_lead_ms / 1000.0
+        line = line_at(lines, float(pos) + lead)
+        return replace_state(media, lyric=line)
+
     def _maybe_sleep(self, kind: str) -> None:
         # Sleep on static waiting/stopped screens. Keep the panel awake while a
         # song or the clock is updating so partial refresh can continue.
@@ -477,6 +613,23 @@ def build_panel(cfg: configparser.ConfigParser, driver_override: Optional[str]) 
     )
 
 
+def _show_ip(app: App, panel: display_mod.Panel) -> None:
+    from protocol import ScreenState
+    deadline = time.monotonic() + 20
+    ip = ""
+    while time.monotonic() < deadline and not ip:
+        ip = local_ip()
+        if not ip:
+            time.sleep(1)
+    state = ScreenState(mode="ip", title=ip or "No Wi-Fi")
+    img = render(state, panel.size[0], panel.size[1], palette=panel.palette)
+    panel.show(img, force_full=True)
+    app.last_image_bytes = img.tobytes()
+    app.last_kind = "ip"
+    time.sleep(10)
+    app.force_redraw = True
+
+
 _stop = False
 
 
@@ -486,11 +639,17 @@ def _handle_signal(signum, frame):
 
 
 def run(cfg: configparser.ConfigParser, driver_override: Optional[str] = None,
-        port_override: Optional[str] = None, max_seconds: Optional[float] = None) -> int:
+        port_override: Optional[str] = None, max_seconds: Optional[float] = None,
+        config_path: str = "") -> int:
     panel = build_panel(cfg, driver_override)
     log.info("display driver %s, landscape size %sx%s, palette %s",
              panel.name, panel.size[0], panel.size[1], panel.palette)
-    app = App(cfg, panel)
+    app = App(cfg, panel, config_path)
+    if panel.name != "sim":
+        app.web = ControlServer(app.store.to_message, app.apply_phone_settings)
+        app.web.start()
+        app.bt.set_enabled(app.store.settings.bluetooth)
+        _show_ip(app, panel)
     port_path = port_override or cfg.get("serial", "port")
     baud = cfg.getint("serial", "baud")
     port = SerialPort(port_path, baud)
@@ -521,6 +680,8 @@ def run(cfg: configparser.ConfigParser, driver_override: Optional[str] = None,
                         app.handle_bytes(data, time.monotonic(), port)
             else:
                 time.sleep(0.2)
+            if app.report_settings and port.fd is not None:
+                app._send_settings(port)
             app.update_display(time.monotonic())
             # A panel refresh can take a few hundred milliseconds. Drain any
             # serial bytes that arrived meanwhile so the reader does not lag.
@@ -535,6 +696,9 @@ def run(cfg: configparser.ConfigParser, driver_override: Optional[str] = None,
             if max_seconds is not None and time.monotonic() - start > max_seconds:
                 break
     finally:
+        if app.bt.enabled:
+            # Leave the adapter powered so a service restart does not drop the phone.
+            app.bt.stop(power_off=False)
         port.close()
         try:
             panel.sleep()
@@ -569,7 +733,7 @@ def main(argv=None) -> int:
         return 0
 
     cfg = load_config(args.config)
-    return run(cfg, args.driver, args.port, args.max_seconds)
+    return run(cfg, args.driver, args.port, args.max_seconds, args.config)
 
 
 if __name__ == "__main__":

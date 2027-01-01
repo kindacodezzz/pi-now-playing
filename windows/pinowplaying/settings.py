@@ -75,6 +75,7 @@ class DisplaySettings:
     update_seconds: int = 1
     lyrics: bool = False
     lyrics_lead_ms: int = 500
+    updated_at: int = 0
 
     def normalized(self) -> "DisplaySettings":
         layout = self.layout if self.layout in LAYOUTS else "side"
@@ -86,7 +87,8 @@ class DisplaySettings:
                        clock_format=fmt, paused_idle=bool(self.paused_idle),
                        send_time=bool(self.send_time), update_seconds=interval,
                        lyrics=bool(self.lyrics),
-                       lyrics_lead_ms=min(2000, max(0, int(self.lyrics_lead_ms))))
+                       lyrics_lead_ms=min(2000, max(0, int(self.lyrics_lead_ms))),
+                       updated_at=max(0, int(self.updated_at or 0)))
 
     def to_message(self) -> dict:
         n = self.normalized()
@@ -101,6 +103,8 @@ class DisplaySettings:
             "paused_idle": n.paused_idle,
             "update_seconds": n.update_seconds,
             "lyrics": n.lyrics,
+            "lyrics_lead_ms": n.lyrics_lead_ms,
+            "updated_at": n.updated_at,
         }
 
 
@@ -149,17 +153,26 @@ def load_display_settings(path: Path) -> DisplaySettings:
                 lead = int(parser.get("display", "lyrics_lead_ms"))
             except ValueError:
                 lead = cfg.lyrics_lead_ms
+        updated = cfg.updated_at
+        if parser.has_option("display", "updated_at"):
+            try:
+                updated = int(parser.get("display", "updated_at"))
+            except ValueError:
+                updated = cfg.updated_at
         cfg = DisplaySettings(layout=layout, clock_after=after, clock_style=style,
                               clock_format=fmt, paused_idle=paused, send_time=send_time,
-                              update_seconds=interval, lyrics=lyrics, lyrics_lead_ms=lead)
+                              update_seconds=interval, lyrics=lyrics, lyrics_lead_ms=lead,
+                              updated_at=updated)
     except (OSError, ValueError, configparser.Error) as exc:
         log.warning("Could not read display settings from %s: %s (using defaults)", path, exc)
         return DEFAULTS
     return cfg.normalized()
 
 
-def save_display_settings(path: Path, settings: DisplaySettings) -> None:
+def save_display_settings(path: Path, settings: DisplaySettings, stamp: bool = True) -> None:
     n = settings.normalized()
+    if stamp:
+        n = replace(n, updated_at=int(__import__("time").time()))
     parser = configparser.ConfigParser()
     if path.exists():
         parser.read(path, encoding="utf-8-sig")
@@ -181,6 +194,7 @@ def save_display_settings(path: Path, settings: DisplaySettings) -> None:
     parser.set("display", "update_seconds", str(n.update_seconds))
     parser.set("display", "lyrics", "yes" if n.lyrics else "no")
     parser.set("display", "lyrics_lead_ms", str(n.lyrics_lead_ms))
+    parser.set("display", "updated_at", str(n.updated_at))
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as fh:
         parser.write(fh)
